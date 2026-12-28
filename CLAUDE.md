@@ -93,6 +93,9 @@ Use Mattermost API v4 only.
 - Omitting `file_ids` keeps the files
 - A file belongs to one post: Mattermost drops a file ID that is already attached to another post
 
+**List channels** — `GET /api/v4/users/me/channels` (used by `listSearch`)
+- Returns all channels of the user at once; there is no paging
+
 **Preferences API (Thread Group Key backing store)**
 - Look up: `GET /api/v4/users/me/preferences/{category}/name/{name}`
   - Returns the preference object `{ user_id, category, name, value }` on hit
@@ -102,6 +105,9 @@ Use Mattermost API v4 only.
 - Category: `n8n_nodes_mattermost_threadmap`
 - Name: SHA-256(`"${effectiveChannelId}:${threadGroupKey}"`) → first 20 bytes → lowercase base32 (RFC 4648) → 32 chars
   - Alphabet `[a-z2-7]` satisfies Mattermost's `preference_name` regex; base64url (uppercase) does not
+
+### Channel Parameters
+`channelId` and `testChannelId` are `resourceLocator` fields that were strings before 0.7.0. Always read them with `toChannelId()`, and do not raise `typeVersion` for them: n8n drops a saved string when a node is switched to a new version.
 
 ### File Upload Flow
 1. For each file item, read n8n binary data:

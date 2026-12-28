@@ -15,6 +15,7 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | Rich attachments (props) | ✅ | ✅ |
 | File attachments | ❌ | ✅ Up to 10 files (parallel or sequential) |
 | Extra body fields | ❌ | ✅ Merge arbitrary JSON into the post body |
+| Channel list | ❌ | ✅ Choose the channel by name, or enter its ID |
 | Thread Group Key | ❌ | ✅ Auto-thread posts by logical key |
 | Root post update | ❌ | ✅ Show the latest state in the root post, with the history in the replies |
 | Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
@@ -52,12 +53,21 @@ A single operation covers plain posts, file-attached posts, and rich attachment 
 
 | Parameter | Required | Description |
 |-----------|----------|-------------|
-| Channel ID | ✅ | Target channel ID (find it in **Channel Info** in the Mattermost UI) |
+| Channel | ✅ | Target channel, from a list or by ID (see [Channel](#channel)) |
 | Message | — | Post body. Markdown supported. |
 | Root Post ID | — | Parent post ID for thread replies |
 | Files | — | Comma-separated binary property names (see [File attachments](#file-attachments)) |
 | Attachments | — | One or more rich attachments (see [Rich attachments](#rich-attachments)) |
 | Advanced Options | — | Execution link, threading, extra body fields and more (see [Advanced Options](#advanced-options)) |
+
+### Channel
+
+Choose how to set the channel:
+
+- **From List** — search the channels by name. The list shows the public and private channels that the account of the access token has joined. If they are in several teams, the team is shown too.
+- **By ID** — enter the channel ID (find it in **Channel Info** in the Mattermost UI), or an expression that returns it. Use this for direct messages, and for channels that are not in the list.
+
+**Channel for Test Run** under Advanced Options works the same way. Workflows that were saved with a plain channel ID keep working without changes.
 
 ### File attachments
 
@@ -125,8 +135,8 @@ Expand **Advanced Options** to access:
 |--------|-------------|
 | Execution Link | Adds a line that links to the n8n execution (see [Execution link](#execution-link)). |
 | Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
-| Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
-| Channel ID for Test Run | When set, posts are sent to this channel instead of **Channel ID** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. |
+| Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
+| Channel for Test Run | When set, posts are sent to this channel instead of **Channel** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel. |
 | Update Root Post | When enabled, each reply also replaces the content of the thread's root post (see [Update root post](#update-root-post)). Requires Thread Group Key. |
 | Upload Files Sequentially | When enabled, files are uploaded one at a time in the listed order, preserving display order in Mattermost. Default is parallel upload (faster, order not guaranteed). |
 
