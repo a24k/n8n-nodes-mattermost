@@ -88,6 +88,10 @@ Use Mattermost API v4 only.
 - Body: `{ channel_id, message, file_ids, root_id, props: { attachments } }`
 - All fields except `channel_id` are optional
 
+**Edit post** — `PUT /api/v4/posts/{post_id}/patch`
+- `props` is replaced as a whole; if it is omitted, the old attachments stay. Mattermost itself keeps `from_bot` and similar markers.
+- Omitting `file_ids` keeps the files
+
 **Preferences API (Thread Group Key backing store)**
 - Look up: `GET /api/v4/users/me/preferences/{category}/name/{name}`
   - Returns the preference object `{ user_id, category, name, value }` on hit

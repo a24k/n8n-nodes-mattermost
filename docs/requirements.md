@@ -93,6 +93,7 @@ Added after `Attachments`.
 | Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). |
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel ID for Test Run | `testChannelId` | `string` | `""` | When set, posts are sent to this channel instead of Channel ID during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. Corresponds to `$execution.mode === "test"` in n8n expressions. |
+| Update Root Post | `updateRootPost` | `boolean` | `false` | When a post is a reply in a Thread Group Key thread, also replaces the message and attachments of the root post with those of the reply. |
 | Upload Files Sequentially | `uploadFilesSequentially` | `boolean` | `false` | When enabled, files are uploaded one at a time in the listed order. Use to control display order. Parallel upload (default) is faster but does not guarantee order. |
 
 **Execution Link rules:**
@@ -102,6 +103,16 @@ Added after `Attachments`.
 - The line is added to the final message, after the Extra Body Fields merge. If the message is empty, the line becomes the message.
 - `end` puts a blank line before it, so that it does not become part of a list or quote that ends the message.
 - Within one run of the node, only the first post to each thread gets the line. A root post and its replies count as one thread. Posts outside a thread each get it.
+
+**Update Root Post rules:**
+
+- Applies only to replies whose root comes from **Thread Group Key**. It does nothing for a post that becomes the root (including one that replaces a stale root), or when Root Post ID is set.
+- The reply is created first, then the root is edited. The replies keep the history.
+- The root gets the final `message` and `props` of the reply, after the Extra Body Fields merge. `props` is sent even when empty, because Mattermost would keep the old attachments otherwise. Files and other body fields of the root are not changed.
+- A reply with neither a message nor attachments (files only) does not change the root.
+- With **Execution Link**, the root gets the line on every update, even when the reply does not, because the update replaces the whole message.
+- When several items go to the same thread, each reply updates the root, so the last one remains.
+- If the edit fails, the item still succeeds, because the reply exists and a retry would repeat it. The reason is in `root_update_error`.
 
 **Extra Body Fields merge rules:**
 
@@ -173,6 +184,24 @@ Other keys inside `extraBodyFields.props` are deep-merged; keys unique to JSON a
 }
 ```
 
+### Success (Update Root Post enabled)
+
+With **Thread Group Key**, `root_post_updated` is added: `true` if the root post was edited, `false` if not (new root post, reply with only files, or failed edit). `root_update_error` is added only when the edit failed.
+
+```json
+{
+  "post_id": "...",
+  "channel_id": "...",
+  "message": "...",
+  "file_ids": [],
+  "create_at": 1234567890000,
+  "thread_group_key": "my-incident-123",
+  "thread_root_post_id": "...",
+  "root_post_updated": false,
+  "root_update_error": "..."
+}
+```
+
 ### File upload succeeded, post failed (`continueOnFail`)
 
 ```json
@@ -204,6 +233,7 @@ This output also applies when only some of the files could be uploaded, in both 
 |-----------|----------|
 | File upload | `POST /api/v4/files?channel_id=<id>` |
 | Create post | `POST /api/v4/posts` |
+| Edit root post | `PUT /api/v4/posts/{post_id}/patch` |
 | Look up thread mapping | `GET /api/v4/users/me/preferences/n8n_nodes_mattermost_threadmap/name/{name}` |
 | Resolve bot user ID | `GET /api/v4/users/me` |
 | Store thread mapping | `PUT /api/v4/users/me/preferences` |
@@ -236,6 +266,6 @@ File upload uses `multipart/form-data` with field name **`files`** (plural). `ch
 - Channel dropdown selection (Team → Channel picker)
 - File upload as a standalone operation
 - Additional Fields escape hatch (arbitrary key/value props)
-- Message edit and delete
+- Message delete, and editing posts other than the root post of a Thread Group Key thread
 - Reaction add
 - Channel management operations
