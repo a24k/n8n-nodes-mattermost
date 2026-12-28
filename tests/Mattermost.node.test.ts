@@ -18,6 +18,7 @@ function createMockExecuteFunctions(
     continueOnFail: () => boolean;
     getMode: () => string;
     onError: string;
+    workflowName: string;
   }>,
 ): IExecuteFunctions {
   const defaults = {
@@ -46,6 +47,7 @@ function createMockExecuteFunctions(
     continueOnFail: () => false,
     getMode: () => "manual",
     onError: undefined as string | undefined,
+    workflowName: "Daily Report",
   };
 
   const merged = { ...defaults, ...overrides };
@@ -67,6 +69,9 @@ function createMockExecuteFunctions(
     }),
     continueOnFail: merged.continueOnFail,
     getMode: merged.getMode,
+    getWorkflow: () => ({ id: "wf-1", name: merged.workflowName }),
+    getExecutionId: () => "42",
+    getInstanceBaseUrl: () => "https://n8n.example.com/",
     helpers: {
       httpRequest:
         merged.httpRequest as IExecuteFunctions["helpers"]["httpRequest"],
@@ -1942,5 +1947,166 @@ describe("Mattermost execute — Thread Group Key with a stale root post", () =>
     expect(result[0][0].json.error).toBeDefined();
     expect(server.posts).toHaveLength(1);
     expect(server.getPuts()).toBe(0);
+  });
+});
+
+describe("Mattermost execute — Execution Link", () => {
+  const LINK =
+    "[Daily Report](https://n8n.example.com/workflow/wf-1/executions/42)";
+
+  // Runs one item per entry and returns the bodies sent to POST /posts.
+  // Thread mappings are kept in memory; replies to "deleted-root" are rejected.
+  async function run(
+    items: Array<{
+      message?: string;
+      rootId?: string;
+      advancedOptions?: Record<string, unknown>;
+    }>,
+    options: { mode?: string; workflowName?: string; mapping?: string } = {},
+  ) {
+    const posts: Array<Record<string, unknown>> = [];
+    let mapping = options.mapping;
+    const ctx = createMockExecuteFunctions({
+      getInputData: () => items.map(() => ({ json: {} })),
+      getMode: () => options.mode ?? "trigger",
+      workflowName: options.workflowName ?? "Daily Report",
+      getNodeParameter: (param: string, i: number) => {
+        if (param === "channelId") return "chan-1";
+        if (param === "attachments") return {};
+        if (param === "advancedOptions") return items[i].advancedOptions ?? {};
+        return (items[i] as Record<string, unknown>)[param] ?? "";
+      },
+      httpRequest: async (opts: unknown) => {
+        const o = opts as { method: string; url: string; body?: unknown };
+        if (o.url.endsWith("/users/me")) return { id: "bot-user" };
+        if (o.method === "GET") {
+          if (mapping) return { value: mapping };
+          throw { response: { status: 404 } };
+        }
+        if (o.method === "PUT") {
+          mapping = (o.body as Array<{ value: string }>)[0].value;
+          return {};
+        }
+        const body = o.body as Record<string, unknown>;
+        if (body.root_id === "deleted-root") {
+          throw {
+            response: {
+              data: { id: "api.post.create_post.root_id.app_error" },
+            },
+          };
+        }
+        posts.push(body);
+        return { ...body, id: `post-${posts.length}`, create_at: 1 };
+      },
+    });
+    await new Mattermost().execute.call(ctx);
+    return posts;
+  }
+
+  const messages = (posts: Array<Record<string, unknown>>) =>
+    posts.map((p) => p.message);
+
+  it("adds nothing when the option is not set", async () => {
+    expect(messages(await run([{ message: "hello" }]))).toEqual(["hello"]);
+  });
+
+  it("end: adds a separate paragraph", async () => {
+    const posts = await run([
+      { message: "- a\n- b", advancedOptions: { executionLink: "end" } },
+    ]);
+    expect(messages(posts)).toEqual([`- a\n- b\n\n${LINK} \`production\``]);
+  });
+
+  it("afterFirstLine: goes below the first line", async () => {
+    const advancedOptions = { executionLink: "afterFirstLine" };
+    const posts = await run([
+      { message: "## Title\nline 2\nline 3", advancedOptions },
+      { message: "## Title", advancedOptions },
+    ]);
+    expect(messages(posts)).toEqual([
+      `## Title\n${LINK} \`production\`\nline 2\nline 3`,
+      `## Title\n${LINK} \`production\``,
+    ]);
+  });
+
+  it("applies to the message from Extra Body Fields, and to a post without a message", async () => {
+    const posts = await run([
+      {
+        advancedOptions: {
+          executionLink: "end",
+          extraBodyFields: { message: "from JSON" },
+        },
+      },
+      { advancedOptions: { executionLink: "end" } },
+    ]);
+    expect(messages(posts)).toEqual([
+      `from JSON\n\n${LINK} \`production\``,
+      `${LINK} \`production\``,
+    ]);
+  });
+
+  it("shows test for manual executions, and escapes brackets in the name", async () => {
+    const posts = await run([{ advancedOptions: { executionLink: "end" } }], {
+      mode: "manual",
+      workflowName: "[Prod] Report",
+    });
+    expect(posts[0].message).toBe(
+      "[\\[Prod\\] Report](https://n8n.example.com/workflow/wf-1/executions/42) `test`",
+    );
+  });
+
+  it("links only the first item of each thread", async () => {
+    const advancedOptions = { executionLink: "end", threadGroupKey: "key" };
+    const posts = await run([
+      { message: "root", advancedOptions },
+      { message: "reply", advancedOptions },
+      {
+        message: "other thread",
+        rootId: "root-x",
+        advancedOptions: { executionLink: "end" },
+      },
+      {
+        message: "other reply",
+        rootId: "root-x",
+        advancedOptions: { executionLink: "end" },
+      },
+    ]);
+    expect(posts.map((p) => p.root_id)).toEqual([
+      undefined,
+      "post-1",
+      "root-x",
+      "root-x",
+    ]);
+    expect(messages(posts)).toEqual([
+      `root\n\n${LINK} \`production\``,
+      "reply",
+      `other thread\n\n${LINK} \`production\``,
+      "other reply",
+    ]);
+  });
+
+  it("links the first reply to a thread from an earlier execution", async () => {
+    const advancedOptions = { executionLink: "end", threadGroupKey: "key" };
+    const posts = await run(
+      [
+        { message: "a", advancedOptions },
+        { message: "b", advancedOptions },
+      ],
+      { mapping: "old-root" },
+    );
+    expect(messages(posts)).toEqual([`a\n\n${LINK} \`production\``, "b"]);
+  });
+
+  it("adds the link once when the post replaces a deleted root", async () => {
+    const advancedOptions = { executionLink: "end", threadGroupKey: "key" };
+    const posts = await run(
+      [
+        { message: "a", advancedOptions },
+        { message: "b", advancedOptions },
+      ],
+      { mapping: "deleted-root" },
+    );
+    expect(posts.map((p) => p.root_id)).toEqual([undefined, "post-1"]);
+    expect(messages(posts)).toEqual([`a\n\n${LINK} \`production\``, "b"]);
   });
 });

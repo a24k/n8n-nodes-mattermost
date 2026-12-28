@@ -16,6 +16,7 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | File attachments | ❌ | ✅ Up to 10 files (parallel or sequential) |
 | Extra body fields | ❌ | ✅ Merge arbitrary JSON into the post body |
 | Thread Group Key | ❌ | ✅ Auto-thread posts by logical key |
+| Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
 | AI Agent tool | ❌ | ✅ |
 
 ## Installation
@@ -55,7 +56,7 @@ A single operation covers plain posts, file-attached posts, and rich attachment 
 | Root Post ID | — | Parent post ID for thread replies |
 | Files | — | Comma-separated binary property names (see [File attachments](#file-attachments)) |
 | Attachments | — | One or more rich attachments (see [Rich attachments](#rich-attachments)) |
-| Advanced Options | — | Extra Body Fields and upload mode (see [Advanced Options](#advanced-options)) |
+| Advanced Options | — | Execution link, threading, extra body fields and more (see [Advanced Options](#advanced-options)) |
 
 ### File attachments
 
@@ -121,10 +122,29 @@ Expand **Advanced Options** to access:
 
 | Option | Description |
 |--------|-------------|
+| Execution Link | Adds a line that links to the n8n execution (see [Execution link](#execution-link)). |
 | Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
 | Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
 | Channel ID for Test Run | When set, posts are sent to this channel instead of **Channel ID** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. |
 | Upload Files Sequentially | When enabled, files are uploaded one at a time in the listed order, preserving display order in Mattermost. Default is parallel upload (faster, order not guaranteed). |
+
+### Execution link
+
+Add **Execution Link** under Advanced Options to see which execution sent a post, and open it with one click. The node adds this line to the message, with the workflow name and the execution mode (`test` or `production`):
+
+```markdown
+[Daily Report](https://n8n.example.com/workflow/abc123/executions/456) `production`
+```
+
+| Position | Where the line goes |
+|----------|---------------------|
+| End of Message (default) | In a separate paragraph at the end |
+| After First Line | Below the first line, such as a heading. Do not use it when the message starts with a table or a code block. |
+
+- The line is also added when the message comes from Extra Body Fields, or when there is no message.
+- When several items go to the same thread, only the first one gets the line. A later execution that replies to the thread adds its own.
+- The URL is the public URL of your n8n instance. If it is wrong, set [`N8N_EDITOR_BASE_URL`](https://docs.n8n.io/hosting/configuration/environment-variables/deployment/) (on n8n 1.x, `WEBHOOK_URL`).
+- The link opens only if n8n saves the execution (see the workflow settings).
 
 ### Output
 

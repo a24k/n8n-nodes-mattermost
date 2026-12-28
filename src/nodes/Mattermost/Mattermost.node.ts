@@ -105,6 +105,31 @@ function mattermostErrorId(error: unknown): string | undefined {
   return (e.context?.data ?? e.response?.data)?.id;
 }
 
+/** Builds the line that links to the current execution: workflow name and mode. */
+function executionLinkLine(ctx: IExecuteFunctions): string {
+  const { id, name } = ctx.getWorkflow();
+  const label = (name || "n8n workflow").replace(/[\\[\]]/g, "\\$&");
+  const baseUrl = ctx.getInstanceBaseUrl().replace(/\/$/, "");
+  // Same wording as $execution.mode in expressions
+  const mode = ctx.getMode() === "manual" ? "test" : "production";
+  return `[${label}](${baseUrl}/workflow/${id}/executions/${ctx.getExecutionId()}) \`${mode}\``;
+}
+
+/** Inserts the execution link line into a message at the given position. */
+function withExecutionLink(
+  message: string,
+  link: string,
+  position: string,
+): string {
+  if (!message) return link;
+  if (position === "afterFirstLine") {
+    const [firstLine, ...rest] = message.split("\n");
+    return [firstLine, link, ...rest].join("\n");
+  }
+  // The blank line keeps the link out of a list or quote that ends the message
+  return `${message}\n\n${link}`;
+}
+
 export class Mattermost implements INodeType {
   description: INodeTypeDescription = {
     displayName: "Mattermost @a24k",
@@ -341,6 +366,26 @@ export class Mattermost implements INodeType {
         default: {},
         options: [
           {
+            displayName: "Execution Link",
+            name: "executionLink",
+            type: "options",
+            options: [
+              {
+                name: "After First Line",
+                value: "afterFirstLine",
+                description: "Below the first line, such as a heading",
+              },
+              {
+                name: "End of Message",
+                value: "end",
+                description: "In a separate paragraph at the end",
+              },
+            ],
+            default: "end",
+            description:
+              "Where to add a line that links to this n8n execution, with the workflow name and the execution mode (test or production). When several items go to the same thread, only the first one gets the link.",
+          },
+          {
             displayName: "Extra Body Fields",
             name: "extraBodyFields",
             type: "json",
@@ -386,6 +431,9 @@ export class Mattermost implements INodeType {
     const accessToken = credentials.accessToken as string;
     const allowUnauthorizedCerts =
       credentials.allowUnauthorizedCerts as boolean;
+
+    // Root post IDs of the threads that already have a link to this execution
+    const linkedThreads = new Set<string>();
 
     for (let i = 0; i < items.length; i++) {
       try {
@@ -442,6 +490,8 @@ export class Mattermost implements INodeType {
             : channelId;
 
         const threadGroupKey = (advancedOptions.threadGroupKey as string) ?? "";
+
+        const executionLink = (advancedOptions.executionLink as string) ?? "";
 
         // Parse extraBodyFields
         let extraBodyFields: IDataObject = {};
@@ -727,18 +777,34 @@ export class Mattermost implements INodeType {
         }
 
         // Step 4: Create post
-        const createPost = async (body: IDataObject): Promise<PostResponse> =>
-          (await this.helpers.httpRequest({
+        const createPost = async (body: IDataObject): Promise<PostResponse> => {
+          const rootPostId = body.root_id as string | undefined;
+          const addLink =
+            executionLink !== "" &&
+            !(rootPostId && linkedThreads.has(rootPostId));
+          const response = (await this.helpers.httpRequest({
             method: "POST",
             url: `${baseUrl}/api/v4/posts`,
             headers: {
               Authorization: `Bearer ${accessToken}`,
               "Content-Type": "application/json",
             },
-            body: body as unknown as Record<string, unknown>,
+            body: (addLink
+              ? {
+                  ...body,
+                  message: withExecutionLink(
+                    String(body.message ?? ""),
+                    executionLinkLine(this),
+                    executionLink,
+                  ),
+                }
+              : body) as unknown as Record<string, unknown>,
             json: true,
             skipSslCertificateValidation: allowUnauthorizedCerts,
           })) as PostResponse;
+          if (addLink) linkedThreads.add(rootPostId || response.id);
+          return response;
+        };
 
         let postResponse: PostResponse;
         try {
