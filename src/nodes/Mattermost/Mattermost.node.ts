@@ -88,6 +88,23 @@ function threadPrefName(channelId: string, key: string): string {
   return result;
 }
 
+// Error IDs Mattermost returns when root_id can no longer be replied to:
+// the root post was deleted (or is itself a reply), or it is in another channel.
+const INVALID_ROOT_ERROR_IDS = [
+  "api.post.create_post.root_id.app_error",
+  "api.post.create_post.channel_root_id.app_error",
+];
+
+/** Returns the `id` of a Mattermost API error response, if there is one. */
+function mattermostErrorId(error: unknown): string | undefined {
+  // n8n may throw a NodeApiError (context.data) or a raw AxiosError (response.data)
+  const e = error as {
+    context?: { data?: { id?: string } };
+    response?: { data?: { id?: string } };
+  };
+  return (e.context?.data ?? e.response?.data)?.id;
+}
+
 export class Mattermost implements INodeType {
   description: INodeTypeDescription = {
     displayName: "Mattermost @a24k",
@@ -518,44 +535,59 @@ export class Mattermost implements INodeType {
 
         // Step 1: Upload files (sequential or parallel)
         const uploadedFileIds: string[] = [];
-        let skipItem = false;
 
-        if (allFilePropNames.length > 0) {
-          if (uploadFilesSequentially) {
-            for (const propName of allFilePropNames) {
-              try {
-                uploadedFileIds.push(await uploadSingleFile(propName));
-              } catch (uploadError) {
-                if (uploadedFileIds.length > 0 && this.continueOnFail()) {
-                  returnData.push({
-                    json: {
-                      error: (uploadError as Error).message,
-                      uploaded_file_ids: uploadedFileIds,
-                    },
-                    pairedItem: { item: i },
-                  });
-                  skipItem = true;
-                  break;
-                }
-                if (uploadedFileIds.length > 0) {
-                  throw new NodeOperationError(
-                    this.getNode(),
-                    `File upload failed after uploading some files. uploaded_file_ids: ${uploadedFileIds.join(", ")}. Original error: ${(uploadError as Error).message}`,
-                    { itemIndex: i },
-                  );
-                }
-                throw uploadError;
-              }
+        // Report a failure that leaves uploaded files without a post, with their IDs for cleanup
+        const failAfterUpload = (summary: string, cause: Error): void => {
+          const detailedMessage = `${summary}. uploaded_file_ids: ${uploadedFileIds.join(", ")}. Original error: ${cause.message}`;
+          if (!this.continueOnFail()) {
+            throw new NodeOperationError(this.getNode(), detailedMessage, {
+              itemIndex: i,
+            });
+          }
+          // With "Continue (using error output)", n8n routes an item to the error
+          // branch only if its json has no keys beyond error/message/details, so
+          // uploaded_file_ids there would send the failure to the success branch.
+          returnData.push({
+            json:
+              this.getNode().onError === "continueErrorOutput"
+                ? { error: detailedMessage }
+                : { error: cause.message, uploaded_file_ids: uploadedFileIds },
+            pairedItem: { item: i },
+          });
+        };
+
+        let uploadFailure: { reason: unknown } | undefined;
+        if (uploadFilesSequentially) {
+          for (const propName of allFilePropNames) {
+            try {
+              uploadedFileIds.push(await uploadSingleFile(propName));
+            } catch (reason) {
+              uploadFailure = { reason };
+              break;
             }
-          } else {
-            const results = await Promise.all(
-              allFilePropNames.map(uploadSingleFile),
-            );
-            uploadedFileIds.push(...results);
+          }
+        } else {
+          // Wait for every upload, so that the IDs of all uploaded files are known
+          const results = await Promise.allSettled(
+            allFilePropNames.map(uploadSingleFile),
+          );
+          for (const result of results) {
+            if (result.status === "fulfilled") {
+              uploadedFileIds.push(result.value);
+            } else {
+              uploadFailure ??= { reason: result.reason };
+            }
           }
         }
 
-        if (skipItem) continue;
+        if (uploadFailure) {
+          if (uploadedFileIds.length === 0) throw uploadFailure.reason;
+          failAfterUpload(
+            "File upload failed after uploading some files",
+            uploadFailure.reason as Error,
+          );
+          continue;
+        }
 
         // Step 2: Resolve thread group key → root_id via Mattermost Preferences API
         const PREF_CATEGORY = "n8n_nodes_mattermost_threadmap";
@@ -576,24 +608,25 @@ export class Mattermost implements INodeType {
             threadRootPostId = pref.value;
           } catch (prefErr) {
             const e = prefErr as Record<string, unknown>;
-            // n8n may throw a NodeApiError (context.data) or a raw AxiosError (response.data)
-            const responseData = ((
-              e.context as Record<string, unknown> | undefined
-            )?.data ??
-              (e.response as Record<string, unknown> | undefined)?.data) as
-              | Record<string, unknown>
-              | undefined;
             const isNotFound =
               e.httpCode === "404" ||
               (e.response as Record<string, unknown> | undefined)?.status ===
                 404 ||
-              responseData?.id === "app.preference.get.app_error";
-            if (!isNotFound)
+              mattermostErrorId(prefErr) === "app.preference.get.app_error";
+            if (!isNotFound) {
+              if (uploadedFileIds.length > 0) {
+                failAfterUpload(
+                  "Thread lookup failed after uploading files",
+                  prefErr as Error,
+                );
+                continue;
+              }
               throw new NodeOperationError(
                 this.getNode(),
                 (prefErr as Error).message,
                 { itemIndex: i },
               );
+            }
           }
         }
 
@@ -694,39 +727,48 @@ export class Mattermost implements INodeType {
         }
 
         // Step 4: Create post
-        let postResponse: PostResponse;
-        try {
-          postResponse = (await this.helpers.httpRequest({
+        const createPost = async (body: IDataObject): Promise<PostResponse> =>
+          (await this.helpers.httpRequest({
             method: "POST",
             url: `${baseUrl}/api/v4/posts`,
             headers: {
               Authorization: `Bearer ${accessToken}`,
               "Content-Type": "application/json",
             },
-            body: postBody as unknown as Record<string, unknown>,
+            body: body as unknown as Record<string, unknown>,
             json: true,
             skipSslCertificateValidation: allowUnauthorizedCerts,
           })) as PostResponse;
+
+        let postResponse: PostResponse;
+        try {
+          try {
+            postResponse = await createPost(postBody);
+          } catch (postError) {
+            // The saved root post is gone: post once more as if no mapping existed,
+            // so that Step 5 replaces the mapping. Any other error could mean a
+            // duplicate post or a split thread, and is not retried.
+            if (
+              threadRootPostId === null ||
+              !INVALID_ROOT_ERROR_IDS.includes(
+                mattermostErrorId(postError) ?? "",
+              )
+            ) {
+              throw postError;
+            }
+            threadRootPostId = null;
+            const { root_id: _staleRootId, ...retryBody } = postBody;
+            if (ebfRootId) retryBody.root_id = ebfRootId;
+            postResponse = await createPost(retryBody);
+          }
         } catch (postError) {
           // Post failed after successful file uploads — surface file IDs for cleanup
-          if (uploadedFileIds.length > 0) {
-            if (this.continueOnFail()) {
-              returnData.push({
-                json: {
-                  error: (postError as Error).message,
-                  uploaded_file_ids: uploadedFileIds,
-                },
-                pairedItem: { item: i },
-              });
-              continue;
-            }
-            throw new NodeOperationError(
-              this.getNode(),
-              `Post failed after uploading files. uploaded_file_ids: ${uploadedFileIds.join(", ")}. Original error: ${(postError as Error).message}`,
-              { itemIndex: i },
-            );
-          }
-          throw postError;
+          if (uploadedFileIds.length === 0) throw postError;
+          failAfterUpload(
+            "Post failed after uploading files",
+            postError as Error,
+          );
+          continue;
         }
 
         // Step 5: Save thread mapping when a new root post was created
