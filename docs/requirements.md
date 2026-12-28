@@ -122,7 +122,8 @@ Added after `Attachments`.
   - If the reply fails, the item fails like any other reply. The root and the mapping exist, so a retry adds the missing reply instead of a second root.
   - A post with neither a message nor attachments (files only) is not repeated: later updates do not remove the files of the root.
   - A post with `root_id` from Extra Body Fields is not a root and is not repeated.
-- **Existing thread**: the reply is created first, then the root is edited.
+  - An @mention notifies for both posts.
+- **Existing thread**: the reply is created first, then the root is edited. Mattermost does not notify for the edit, so an @mention notifies once.
 - The root gets the final `message` and `props` of the reply, after the Extra Body Fields merge. `props` is sent even when empty, because Mattermost would keep the old attachments otherwise. Files and other body fields of the root are not changed.
 - A reply with neither a message nor attachments (files only) does not change the root.
 - With **Execution Link**, the root gets the line on every update, even when the reply does not, because the update replaces the whole message. For the same reason, the line in a new root does not count as the link of the thread: the first reply gets it too.

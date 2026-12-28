@@ -165,6 +165,7 @@ For a workflow that regularly posts to the same thread, enable **Update Root Pos
 - Leave it off if the root post has its own content, such as a summary: the next reply would overwrite it.
 - Files are attached to the replies, not to the root post, unless the first post has only files. A reply with only files does not update the root post.
 - With Execution Link, the root post always links to the execution that updated it last.
+- An @mention in the message notifies twice when a run starts a thread, once for the root post and once for the first reply. Later runs notify once, because updating the root post does not notify.
 - The account of the access token needs the permission to edit its own posts. The server setting that limits how long posts can be edited (`PostEditTimeLimit`) must allow for the lifetime of a thread.
 - If the update fails, the node still succeeds, because the reply was posted. The reason is in `root_update_error`.
 
