@@ -41,9 +41,6 @@ bun run build
 bun run lint
 bun run lint:fix
 
-# Publish (runs lint + build automatically via prepublishOnly)
-npm publish --access public
-
 # Test
 bun test
 ```
@@ -140,10 +137,19 @@ not in this package. Only list credentials that this package itself defines.
 
 ## Publishing
 
-```bash
-bun run build
-npm publish --access public
-```
+Merging a pull request that raises `version` in `package.json` publishes it.
+`.github/workflows/cd-npm.yml` tests the package, publishes it to npm, then creates the tag and the
+GitHub release with generated notes. A merge that leaves the version alone publishes nothing.
+
+- The pull request of a fix or a feature may raise the version itself. To ship several changes
+  together, raise it only in the last one.
+- The package has no runtime dependencies, so a pull request that only updates dependencies does
+  not raise the version: users would get the same package.
+- Everything on `main` ships with the release, and npm does not accept the same version twice, so
+  the merge is the last check.
+- If a run fails, re-run it from the Actions tab.
+- Do not rename `cd-npm.yml`: npm trusts it by its file name.
+- Do not create tags or releases by hand: a version that has a tag is not published.
 
 ## Creating GitHub PRs (Claude Code on the web environment)
 
