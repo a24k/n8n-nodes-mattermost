@@ -105,6 +105,21 @@ function mattermostErrorId(error: unknown): string | undefined {
   return (e.context?.data ?? e.response?.data)?.id;
 }
 
+/** Describes a failed request, with the reason that Mattermost gave if there is one. */
+function describeError(error: unknown): string {
+  const e = error as {
+    message?: string;
+    context?: { data?: { message?: string } };
+    response?: { data?: { message?: string } };
+  };
+  const reason =
+    (e.context?.data ?? e.response?.data)?.message ||
+    e.message ||
+    "Unknown error";
+  const id = mattermostErrorId(error);
+  return id ? `${reason} (${id})` : reason;
+}
+
 /** Builds the line that links to the current execution: workflow name and mode. */
 function executionLinkLine(ctx: IExecuteFunctions): string {
   const { id, name } = ctx.getWorkflow();
@@ -410,6 +425,14 @@ export class Mattermost implements INodeType {
               "When set, posts are sent to this channel instead of Channel ID during test executions. Useful for routing test runs to a sandbox channel without modifying the main Channel ID.",
           },
           {
+            displayName: "Update Root Post",
+            name: "updateRootPost",
+            type: "boolean",
+            default: false,
+            description:
+              "Whether to also replace the message and attachments of the thread's root post with those of each reply, so that the root post shows the latest state. The first post of a thread is also added as a reply, to keep the full history. Files are only added to replies. Only used with Thread Group Key.",
+          },
+          {
             displayName: "Upload Files Sequentially",
             name: "uploadFilesSequentially",
             type: "boolean",
@@ -492,6 +515,9 @@ export class Mattermost implements INodeType {
         const threadGroupKey = (advancedOptions.threadGroupKey as string) ?? "";
 
         const executionLink = (advancedOptions.executionLink as string) ?? "";
+
+        const updateRootPost =
+          (advancedOptions.updateRootPost as boolean) ?? false;
 
         // Parse extraBodyFields
         let extraBodyFields: IDataObject = {};
@@ -776,8 +802,24 @@ export class Mattermost implements INodeType {
           postBody.props = finalProps;
         }
 
+        const linkedMessage = (body: IDataObject): string =>
+          withExecutionLink(
+            String(body.message ?? ""),
+            executionLinkLine(this),
+            executionLink,
+          );
+
+        // With only files, there is nothing that an update of the root could show
+        const hasContent =
+          Boolean(postBody.message) || allAttachments.length > 0;
+        const mayUpdateRoot =
+          updateRootPost && Boolean(useThreadGroupKey) && hasContent;
+
         // Step 4: Create post
-        const createPost = async (body: IDataObject): Promise<PostResponse> => {
+        const createPost = async (
+          body: IDataObject,
+          countLink = true,
+        ): Promise<PostResponse> => {
           const rootPostId = body.root_id as string | undefined;
           const addLink =
             executionLink !== "" &&
@@ -790,26 +832,42 @@ export class Mattermost implements INodeType {
               "Content-Type": "application/json",
             },
             body: (addLink
-              ? {
-                  ...body,
-                  message: withExecutionLink(
-                    String(body.message ?? ""),
-                    executionLinkLine(this),
-                    executionLink,
-                  ),
-                }
+              ? { ...body, message: linkedMessage(body) }
               : body) as unknown as Record<string, unknown>,
             json: true,
             skipSslCertificateValidation: allowUnauthorizedCerts,
           })) as PostResponse;
-          if (addLink) linkedThreads.add(rootPostId || response.id);
+          if (addLink && countLink) {
+            linkedThreads.add(rootPostId || response.id);
+          }
           return response;
+        };
+
+        // A root post that later replies will overwrite is repeated as the first
+        // reply (Step 6), so that the thread keeps its content. The files go to that
+        // reply only, because Mattermost attaches a file to a single post. The link
+        // in the root does not count, so that the first reply gets one that stays.
+        let repeatAsReply = false;
+        const createPostOrRoot = (body: IDataObject): Promise<PostResponse> => {
+          repeatAsReply = mayUpdateRoot && !body.root_id;
+          if (!repeatAsReply) return createPost(body);
+          const { file_ids: _fileIds, ...rootBody } = body;
+          return createPost(rootBody, false);
+        };
+
+        // Report a failed post, with the IDs of the uploaded files for cleanup
+        const failPost = (postError: unknown): void => {
+          if (uploadedFileIds.length === 0) throw postError;
+          failAfterUpload(
+            "Post failed after uploading files",
+            postError as Error,
+          );
         };
 
         let postResponse: PostResponse;
         try {
           try {
-            postResponse = await createPost(postBody);
+            postResponse = await createPostOrRoot(postBody);
           } catch (postError) {
             // The saved root post is gone: post once more as if no mapping existed,
             // so that Step 5 replaces the mapping. Any other error could mean a
@@ -825,15 +883,10 @@ export class Mattermost implements INodeType {
             threadRootPostId = null;
             const { root_id: _staleRootId, ...retryBody } = postBody;
             if (ebfRootId) retryBody.root_id = ebfRootId;
-            postResponse = await createPost(retryBody);
+            postResponse = await createPostOrRoot(retryBody);
           }
         } catch (postError) {
-          // Post failed after successful file uploads — surface file IDs for cleanup
-          if (uploadedFileIds.length === 0) throw postError;
-          failAfterUpload(
-            "Post failed after uploading files",
-            postError as Error,
-          );
+          failPost(postError);
           continue;
         }
 
@@ -872,6 +925,50 @@ export class Mattermost implements INodeType {
           }
         }
 
+        // Step 6: Keep the history in the replies, and the latest state in the root
+        let rootPostUpdated = false;
+        let rootUpdateError: string | undefined;
+        if (repeatAsReply) {
+          // On failure, the item fails like any other reply. The mapping is already
+          // saved, so a retry adds the missing reply instead of a second root.
+          threadRootPostId = postResponse.id;
+          try {
+            postResponse = await createPost({
+              ...postBody,
+              root_id: threadRootPostId,
+            });
+          } catch (postError) {
+            failPost(postError);
+            continue;
+          }
+        } else if (mayUpdateRoot && threadRootPostId !== null) {
+          try {
+            await this.helpers.httpRequest({
+              method: "PUT",
+              url: `${baseUrl}/api/v4/posts/${threadRootPostId}/patch`,
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: {
+                // Always linked, unlike replies: this replaces the whole message,
+                // including the link that an earlier item put there
+                message: executionLink
+                  ? linkedMessage(postBody)
+                  : (postBody.message ?? ""),
+                // Sent even if empty: Mattermost keeps the old attachments otherwise
+                props: postBody.props ?? {},
+              },
+              json: true,
+              skipSslCertificateValidation: allowUnauthorizedCerts,
+            });
+            rootPostUpdated = true;
+          } catch (error) {
+            // Not a failure of the item: the reply exists, and a retry would repeat it
+            rootUpdateError = describeError(error);
+          }
+        }
+
         const output: IDataObject = {
           post_id: postResponse.id,
           channel_id: postResponse.channel_id,
@@ -882,6 +979,8 @@ export class Mattermost implements INodeType {
         if (useThreadGroupKey) {
           output.thread_group_key = threadGroupKey;
           output.thread_root_post_id = threadRootPostId;
+          if (updateRootPost) output.root_post_updated = rootPostUpdated;
+          if (rootUpdateError) output.root_update_error = rootUpdateError;
         }
 
         returnData.push({

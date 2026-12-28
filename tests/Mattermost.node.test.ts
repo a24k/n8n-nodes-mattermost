@@ -2110,3 +2110,339 @@ describe("Mattermost execute — Execution Link", () => {
     expect(messages(posts)).toEqual([`a\n\n${LINK} \`production\``, "b"]);
   });
 });
+
+describe("Mattermost execute — Update Root Post", () => {
+  const LINK =
+    "[Daily Report](https://n8n.example.com/workflow/wf-1/executions/42) `production`";
+
+  // Runs one item per entry and records the requests that create or edit posts.
+  // Thread mappings are kept in memory; replies to "deleted-root" are rejected.
+  async function run(
+    items: Array<{
+      message?: string;
+      rootId?: string;
+      files?: string;
+      attachments?: Record<string, unknown>;
+      advancedOptions?: Record<string, unknown>;
+    }>,
+    options: {
+      mapping?: string;
+      patchError?: unknown;
+      replyError?: unknown;
+      mappingError?: unknown;
+      continueOnFail?: boolean;
+    } = {},
+  ) {
+    const posts: Array<Record<string, unknown>> = [];
+    const patches: Array<{ url: string; body: unknown }> = [];
+    const calls: string[] = [];
+    let mapping = options.mapping;
+    const ctx = createMockExecuteFunctions({
+      getInputData: () => items.map(() => ({ json: {} })),
+      getMode: () => "trigger",
+      continueOnFail: () => options.continueOnFail ?? false,
+      getNodeParameter: (param: string, i: number) => {
+        if (param === "channelId") return "chan-1";
+        if (param === "attachments") return items[i].attachments ?? {};
+        if (param === "advancedOptions")
+          return {
+            threadGroupKey: "key",
+            updateRootPost: true,
+            ...items[i].advancedOptions,
+          };
+        return (items[i] as Record<string, unknown>)[param] ?? "";
+      },
+      httpRequest: async (opts: unknown) => {
+        const o = opts as { method: string; url: string; body?: unknown };
+        if (o.url.includes("/api/v4/files"))
+          return { file_infos: [{ id: "file-1" }] };
+        if (o.url.endsWith("/users/me")) return { id: "bot-user" };
+        if (o.url.endsWith("/patch")) {
+          calls.push("patch");
+          patches.push({ url: o.url, body: o.body });
+          if (options.patchError) throw options.patchError;
+          return {};
+        }
+        if (o.method === "GET") {
+          if (mapping) return { value: mapping };
+          throw { response: { status: 404 } };
+        }
+        if (o.method === "PUT") {
+          calls.push("map");
+          if (options.mappingError) throw options.mappingError;
+          mapping = (o.body as Array<{ value: string }>)[0].value;
+          return {};
+        }
+        const body = o.body as Record<string, unknown>;
+        if (body.root_id === "deleted-root") {
+          throw {
+            response: {
+              data: { id: "api.post.create_post.root_id.app_error" },
+            },
+          };
+        }
+        if (body.root_id && options.replyError) throw options.replyError;
+        calls.push("post");
+        posts.push(body);
+        return { ...body, id: `post-${posts.length}`, create_at: 1 };
+      },
+    });
+    const [output] = await new Mattermost().execute.call(ctx);
+    return {
+      posts,
+      patches,
+      calls,
+      mapping,
+      output: output.map((o) => o.json),
+    };
+  }
+
+  it("is off by default", async () => {
+    const advProp = new Mattermost().description.properties.find(
+      (p) => p.name === "advancedOptions",
+    );
+    const option = (
+      advProp?.options as Array<{ name: string; default: unknown }> | undefined
+    )?.find((o) => o.name === "updateRootPost");
+    expect(option?.default).toBe(false);
+
+    const { patches, output } = await run(
+      [{ message: "a", advancedOptions: { updateRootPost: undefined } }],
+      { mapping: "root-1" },
+    );
+    expect(patches).toEqual([]);
+    expect(output[0]).not.toHaveProperty("root_post_updated");
+  });
+
+  it("replies first, then writes the same message and attachments to the root", async () => {
+    const { posts, patches, calls, output } = await run(
+      [
+        {
+          message: "latest",
+          files: "data",
+          attachments: { attachment: [{ fallback: "UI" }] },
+          advancedOptions: {
+            extraBodyFields: {
+              priority: "x",
+              props: { custom: 1, attachments: [{ fallback: "JSON" }] },
+            },
+          },
+        },
+      ],
+      { mapping: "root-1" },
+    );
+    expect(calls).toEqual(["post", "patch"]);
+    expect(posts[0].root_id).toBe("root-1");
+    // Neither the files nor other body fields go to the root
+    expect(patches).toEqual([
+      {
+        url: "https://mattermost.example.com/api/v4/posts/root-1/patch",
+        body: {
+          message: "latest",
+          props: {
+            custom: 1,
+            attachments: [{ fallback: "JSON" }, { fallback: "UI" }],
+          },
+        },
+      },
+    ]);
+    expect(output[0]).toMatchObject({
+      post_id: "post-1",
+      thread_root_post_id: "root-1",
+      root_post_updated: true,
+    });
+    expect(output[0]).not.toHaveProperty("root_update_error");
+  });
+
+  it("clears the old message or attachments when the reply has none", async () => {
+    const { patches } = await run(
+      [
+        { message: "text only" },
+        { attachments: { attachment: [{ fallback: "f" }] } },
+      ],
+      { mapping: "root-1" },
+    );
+    expect(patches.map((p) => p.body)).toEqual([
+      { message: "text only", props: {} },
+      { message: "", props: { attachments: [{ fallback: "f" }] } },
+    ]);
+  });
+
+  it("leaves the root alone when the reply has only files", async () => {
+    const { patches, output } = await run(
+      [{ files: "data", advancedOptions: { executionLink: "end" } }],
+      { mapping: "root-1" },
+    );
+    expect(patches).toEqual([]);
+    expect(output[0].root_post_updated).toBe(false);
+  });
+
+  it("repeats a new root as the first reply, and later items update the root", async () => {
+    for (const mapping of [undefined, "deleted-root"]) {
+      const attachments = { attachment: [{ fallback: "f" }] };
+      const { posts, patches, calls, output } = await run(
+        [{ message: "a", files: "data", attachments }, { message: "b" }],
+        { mapping },
+      );
+      expect(calls).toEqual(["post", "map", "post", "post", "patch"]);
+      const content = {
+        channel_id: "chan-1",
+        message: "a",
+        props: { attachments: [{ fallback: "f" }] },
+      };
+      // Mattermost attaches a file to one post only: the reply, which stays
+      expect(posts).toEqual([
+        content,
+        { ...content, file_ids: ["file-1"], root_id: "post-1" },
+        { channel_id: "chan-1", message: "b", root_id: "post-1" },
+      ]);
+      expect(patches).toEqual([
+        {
+          url: "https://mattermost.example.com/api/v4/posts/post-1/patch",
+          body: { message: "b", props: {} },
+        },
+      ]);
+      expect(output).toMatchObject([
+        {
+          post_id: "post-2",
+          file_ids: ["file-1"],
+          thread_root_post_id: "post-1",
+          root_post_updated: false,
+        },
+        {
+          post_id: "post-3",
+          thread_root_post_id: "post-1",
+          root_post_updated: true,
+        },
+      ]);
+    }
+  });
+
+  it("does not repeat a root with only files, which later updates keep", async () => {
+    const { posts, output } = await run([{ files: "data" }]);
+    expect(posts).toEqual([{ channel_id: "chan-1", file_ids: ["file-1"] }]);
+    expect(output[0]).toMatchObject({
+      post_id: "post-1",
+      thread_root_post_id: null,
+      root_post_updated: false,
+    });
+  });
+
+  it("does not repeat a post that replies to root_id from Extra Body Fields", async () => {
+    const { posts } = await run([
+      {
+        message: "a",
+        advancedOptions: { extraBodyFields: { root_id: "json-root" } },
+      },
+    ]);
+    expect(posts.map((p) => p.root_id)).toEqual(["json-root"]);
+  });
+
+  it("fails when the first reply fails, with the mapping saved for a retry", async () => {
+    const replyError = new Error("socket hang up");
+    const first = await run([{ message: "a", files: "data" }], {
+      replyError,
+      continueOnFail: true,
+    });
+    expect(first.calls).toEqual(["post", "map"]);
+    expect(first.mapping).toBe("post-1");
+    expect(first.output).toEqual([
+      { error: "socket hang up", uploaded_file_ids: ["file-1"] },
+    ]);
+    await expect(run([{ message: "a" }], { replyError })).rejects.toThrow(
+      "socket hang up",
+    );
+
+    const retry = await run([{ message: "a", files: "data" }], {
+      mapping: first.mapping,
+    });
+    expect(retry.posts).toEqual([
+      {
+        channel_id: "chan-1",
+        message: "a",
+        file_ids: ["file-1"],
+        root_id: "post-1",
+      },
+    ]);
+  });
+
+  it("still adds the first reply when the mapping cannot be saved", async () => {
+    const { posts } = await run([{ message: "a" }], {
+      mappingError: new Error("forbidden"),
+    });
+    expect(posts.map((p) => p.root_id)).toEqual([undefined, "post-1"]);
+  });
+
+  it("is ignored with Root Post ID, or without Thread Group Key", async () => {
+    const { patches, output } = await run(
+      [
+        { message: "a", rootId: "root-x" },
+        { message: "b", advancedOptions: { threadGroupKey: "" } },
+      ],
+      { mapping: "root-1" },
+    );
+    expect(patches).toEqual([]);
+    for (const json of output)
+      expect(json).not.toHaveProperty("root_post_updated");
+  });
+
+  it("puts the execution link in the root on every update", async () => {
+    const advancedOptions = { executionLink: "end" };
+    const { posts, patches } = await run(
+      [
+        { message: "a", advancedOptions },
+        { message: "b", advancedOptions },
+      ],
+      { mapping: "root-1" },
+    );
+    expect(posts.map((p) => p.message)).toEqual([`a\n\n${LINK}`, "b"]);
+    expect(patches.map((p) => (p.body as { message: string }).message)).toEqual(
+      [`a\n\n${LINK}`, `b\n\n${LINK}`],
+    );
+  });
+
+  it("links both a new root and its first reply, but not later replies", async () => {
+    const advancedOptions = { executionLink: "end" };
+    const { posts } = await run([
+      { message: "a", advancedOptions },
+      { message: "b", advancedOptions },
+    ]);
+    expect(posts.map((p) => p.message)).toEqual([
+      `a\n\n${LINK}`,
+      `a\n\n${LINK}`,
+      "b",
+    ]);
+  });
+
+  it("still succeeds when only the update fails, and reports the reason", async () => {
+    const data = {
+      id: "api.post.update_post.permissions_time_limit.app_error",
+      message: "Post edit is only allowed for 300 seconds.",
+    };
+    for (const [patchError, expected] of [
+      [
+        Object.assign(new Error("Request failed with status code 400"), {
+          response: { status: 400, data },
+        }),
+        `${data.message} (${data.id})`,
+      ],
+      [
+        Object.assign(new Error("Bad request"), { context: { data } }),
+        `${data.message} (${data.id})`,
+      ],
+      [new Error("socket hang up"), "socket hang up"],
+    ]) {
+      const { posts, output } = await run([{ message: "a" }], {
+        mapping: "root-1",
+        patchError,
+      });
+      expect(posts).toHaveLength(1);
+      expect(output[0]).toMatchObject({
+        post_id: "post-1",
+        root_post_updated: false,
+        root_update_error: expected,
+      });
+      expect(output[0]).not.toHaveProperty("error");
+    }
+  });
+});
