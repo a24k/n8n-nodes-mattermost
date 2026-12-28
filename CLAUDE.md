@@ -102,7 +102,7 @@ Use Mattermost API v4 only.
 1. For each file item, read n8n binary data:
    - `const binaryMeta = this.helpers.assertBinaryData(itemIndex, binaryPropertyName)` → filename, mimeType
    - `const buffer = await this.helpers.getBinaryDataBuffer(itemIndex, binaryPropertyName)` → Buffer
-2. Upload all files in parallel via `Promise.all`; each upload uses form field name `files`
+2. Upload all files in parallel via `Promise.allSettled`, so that the IDs of the uploaded files are known even if one fails; each upload uses form field name `files`
 3. Collect `file_infos[0].id` from each upload response
 4. Make a single post with all collected `file_id`s
 

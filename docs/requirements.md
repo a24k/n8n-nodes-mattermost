@@ -43,7 +43,7 @@ A single `string` field. Enter binary property names separated by commas (e.g. `
 Each name refers to an n8n binary data property on the current item. Files are uploaded via `POST /api/v4/files`; a single `POST /api/v4/posts` call is made after all `file_id`s are collected.
 
 Upload mode is controlled by the **Advanced Options → Upload Files Sequentially** toggle:
-- Default (`false`): all uploads are issued concurrently via `Promise.all` (faster, order not guaranteed).
+- Default (`false`): all uploads are issued concurrently (faster, order not guaranteed). If one fails, the node still waits for the others, so that the IDs of all uploaded files can be reported.
 - Sequential (`true`): files are uploaded one at a time in the listed order (UI `files` entries preceded by any `extraBodyFields.files` entries), preserving display order in Mattermost.
 
 When the filename in the binary metadata has no extension, one is appended based on the MIME type (`image/jpeg→jpg`, `image/svg+xml→svg`, `text/plain→txt`; other types use the MIME subtype). `application/octet-stream` is left unchanged.
@@ -175,7 +175,9 @@ Other keys inside `extraBodyFields.props` are deep-merged; keys unique to JSON a
 
 Mattermost does not provide a public API to delete orphaned files. `uploaded_file_ids` is surfaced so downstream nodes or operators can handle cleanup.
 
-This output also applies when a mid-sequence upload failure occurs in sequential mode. `uploaded_file_ids` contains the IDs of files that were successfully uploaded before the failure.
+This output also applies when only some of the files could be uploaded, in both upload modes, or when the Thread Group Key lookup fails after the upload. `uploaded_file_ids` contains the IDs of the files that were uploaded, and `error` is the first failure in the listed order. When no file was uploaded, only `error` is returned.
+
+`uploaded_file_ids` is omitted when the node's **On Error** setting is **Continue (using error output)**: n8n routes an item to the error branch only when it has no such extra fields. The IDs are part of the `error` text instead, as they are when the node stops on the error.
 
 ---
 
@@ -212,6 +214,11 @@ File upload uses `multipart/form-data` with field name **`files`** (plural). `ch
 **`user_id` in PUT body:** Must be the bot's real user ID (fetched via `GET /api/v4/users/me`). The literal string `"me"` fails Mattermost's `IsValidId()` validation and causes a silent 400.
 
 **Preference PUT failure:** Silently ignored. The post output is returned normally with `thread_root_post_id: null`. The next invocation with the same key will create a new root post.
+
+**Stale root post:** When a reply to the mapped root post is rejected because that root is no longer valid, the node posts once more as if no mapping existed, reusing the uploaded files, and overwrites the mapping with the new post. The output is that of a new root post (`thread_root_post_id: null`).
+
+- Only the error IDs `api.post.create_post.root_id.app_error` (deleted root) and `api.post.create_post.channel_root_id.app_error` (root in another channel) trigger this. Other errors are not retried, to avoid duplicate posts and split threads.
+- A root given by **Root Post ID** is never replaced; the error is returned.
 
 ---
 

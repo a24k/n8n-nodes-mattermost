@@ -156,11 +156,13 @@ When **Thread Group Key** is set, two additional fields are included:
 
 `thread_root_post_id` is `null` for a new root post and the root post ID for thread replies.
 
+If the root post of a thread was deleted, the next post with the same key starts a new thread, and later posts follow it.
+
 ### Error handling
 
 The node respects n8n's **Continue on Fail** setting.
 
-If files were uploaded successfully but the post creation fails, the error output includes `uploaded_file_ids` so downstream nodes can handle orphaned files:
+If some files were uploaded but another upload or the post creation fails, the error output includes `uploaded_file_ids` so downstream nodes can handle orphaned files:
 
 ```json
 {
@@ -168,6 +170,8 @@ If files were uploaded successfully but the post creation fails, the error outpu
   "uploaded_file_ids": ["fid1", "fid2"]
 }
 ```
+
+With **On Error** set to **Continue (using error output)**, the IDs are part of the `error` text instead of a separate field, because n8n sends items with extra fields to the success output.
 
 > Mattermost does not provide a public API to delete orphaned files, so cleanup must be handled at the infrastructure level.
 

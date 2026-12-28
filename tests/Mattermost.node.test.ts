@@ -17,6 +17,7 @@ function createMockExecuteFunctions(
     getBinaryDataBuffer: (index: number, prop: string) => Promise<Buffer>;
     continueOnFail: () => boolean;
     getMode: () => string;
+    onError: string;
   }>,
 ): IExecuteFunctions {
   const defaults = {
@@ -44,6 +45,7 @@ function createMockExecuteFunctions(
     getBinaryDataBuffer: async () => Buffer.from("file content"),
     continueOnFail: () => false,
     getMode: () => "manual",
+    onError: undefined as string | undefined,
   };
 
   const merged = { ...defaults, ...overrides };
@@ -61,6 +63,7 @@ function createMockExecuteFunctions(
       position: [0, 0],
       id: "node-1",
       parameters: {},
+      onError: merged.onError,
     }),
     continueOnFail: merged.continueOnFail,
     getMode: merged.getMode,
@@ -1684,3 +1687,260 @@ interface Attachment {
   fields?: Array<{ title: string; value: string; short: boolean }>;
   [key: string]: unknown;
 }
+
+describe("Mattermost execute — partial failure after uploads", () => {
+  // Files named "fail*" are rejected; the others resolve in reverse order
+  function createUploadContext(options: {
+    files: string;
+    sequential?: boolean;
+    postFails?: boolean;
+    continueOnFail?: boolean;
+    onError?: string;
+  }) {
+    const posts: unknown[] = [];
+    const ctx = createMockExecuteFunctions({
+      continueOnFail: () => options.continueOnFail ?? true,
+      onError: options.onError,
+      getNodeParameter: (param: string) => {
+        if (param === "channelId") return "chan-1";
+        if (param === "files") return options.files;
+        if (param === "attachments") return {};
+        if (param === "advancedOptions")
+          return { uploadFilesSequentially: options.sequential ?? false };
+        return "";
+      },
+      assertBinaryData: (_index: number, prop: string) => ({
+        fileName: `${prop}.txt`,
+        mimeType: "text/plain",
+      }),
+      httpRequest: async (opts: unknown) => {
+        const o = opts as { url: string; body: unknown };
+        if (o.url.includes("/api/v4/files")) {
+          const name = ((o.body as FormData).get("files") as File).name.replace(
+            ".txt",
+            "",
+          );
+          if (name.startsWith("fail")) throw new Error(`${name} rejected`);
+          await new Promise((r) => setTimeout(r, name === "ok1" ? 10 : 1));
+          return { file_infos: [{ id: `id-${name}` }] };
+        }
+        posts.push(o.body);
+        throw new Error("post rejected");
+      },
+    });
+    return { ctx, posts };
+  }
+
+  it("parallel: reports IDs of files that finish after the first failure", async () => {
+    const { ctx, posts } = createUploadContext({
+      files: "fail1, ok1, fail2, ok2",
+    });
+    const result = await new Mattermost().execute.call(ctx);
+
+    expect(result[0]).toEqual([
+      {
+        json: {
+          error: "fail1 rejected",
+          uploaded_file_ids: ["id-ok1", "id-ok2"],
+        },
+        pairedItem: { item: 0 },
+      },
+    ]);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("parallel: throws with the uploaded IDs when continueOnFail is false", async () => {
+    const { ctx } = createUploadContext({
+      files: "fail1, ok1",
+      continueOnFail: false,
+    });
+    await expect(new Mattermost().execute.call(ctx)).rejects.toThrow(
+      "uploaded_file_ids: id-ok1. Original error: fail1 rejected",
+    );
+  });
+
+  it("parallel: returns only the error when no file was uploaded", async () => {
+    const { ctx } = createUploadContext({ files: "fail1, fail2" });
+    const result = await new Mattermost().execute.call(ctx);
+    expect(result[0][0].json).toEqual({ error: "fail1 rejected" });
+  });
+
+  it("reports uploaded IDs when the thread lookup fails", async () => {
+    const ctx = createMockExecuteFunctions({
+      continueOnFail: () => true,
+      getNodeParameter: (param: string) => {
+        if (param === "files") return "data";
+        if (param === "attachments") return {};
+        if (param === "advancedOptions") return { threadGroupKey: "key" };
+        return "";
+      },
+      httpRequest: async (opts: unknown) => {
+        if ((opts as { url: string }).url.includes("/api/v4/files"))
+          return { file_infos: [{ id: "id-data" }] };
+        throw new Error("lookup failed");
+      },
+    });
+    const result = await new Mattermost().execute.call(ctx);
+    expect(result[0][0].json).toEqual({
+      error: "lookup failed",
+      uploaded_file_ids: ["id-data"],
+    });
+  });
+
+  for (const [name, options] of [
+    ["parallel upload failure", { files: "ok1, fail1" }],
+    ["sequential upload failure", { files: "ok1, fail1", sequential: true }],
+    ["post failure", { files: "ok1" }],
+  ] as const) {
+    it(`error output, ${name}: IDs are in the error text, without extra keys`, async () => {
+      const { ctx } = createUploadContext({
+        ...options,
+        onError: "continueErrorOutput",
+      });
+      const result = await new Mattermost().execute.call(ctx);
+      expect(Object.keys(result[0][0].json)).toEqual(["error"]);
+      expect(result[0][0].json.error).toContain("uploaded_file_ids: id-ok1.");
+    });
+  }
+});
+
+describe("Mattermost execute — Thread Group Key with a stale root post", () => {
+  // In-memory Mattermost: replies to any root other than a live post are rejected
+  function createServer(options: {
+    params?: Record<string, unknown>;
+    advancedOptions?: Record<string, unknown>;
+    postError?: unknown;
+    itemCount?: number;
+  }) {
+    const posts: Array<Record<string, unknown>> = [];
+    const livePosts = new Set<string>(["json-root"]);
+    let mapping = "deleted-root";
+    let puts = 0;
+    const ctx = createMockExecuteFunctions({
+      continueOnFail: () => true,
+      getInputData: () =>
+        Array.from({ length: options.itemCount ?? 1 }, () => ({ json: {} })),
+      getNodeParameter: (param: string) => {
+        if (param === "advancedOptions")
+          return { threadGroupKey: "incident-42", ...options.advancedOptions };
+        if (options.params && param in options.params)
+          return options.params[param];
+        if (param === "channelId") return "chan-1";
+        if (param === "message") return "hello";
+        if (param === "attachments") return {};
+        return "";
+      },
+      httpRequest: async (opts: unknown) => {
+        const o = opts as { method: string; url: string; body?: unknown };
+        if (o.url.includes("/api/v4/files"))
+          return { file_infos: [{ id: "file-1" }] };
+        if (o.url.endsWith("/users/me")) return { id: "bot-user" };
+        if (o.method === "GET") return { value: mapping };
+        if (o.method === "PUT") {
+          puts++;
+          mapping = (o.body as Array<{ value: string }>)[0].value;
+          return {};
+        }
+        const body = o.body as Record<string, unknown>;
+        posts.push(body);
+        if (body.root_id && !livePosts.has(body.root_id as string)) {
+          throw (
+            options.postError ??
+            Object.assign(new Error("Request failed with status code 400"), {
+              response: {
+                status: 400,
+                data: { id: "api.post.create_post.root_id.app_error" },
+              },
+            })
+          );
+        }
+        const id = `post-${posts.length}`;
+        livePosts.add(id);
+        return { ...body, id, create_at: 1 };
+      },
+    });
+    return { ctx, posts, getMapping: () => mapping, getPuts: () => puts };
+  }
+
+  it("posts a new root once, reuses the uploaded files, and replaces the mapping", async () => {
+    const server = createServer({ params: { files: "data" } });
+    const result = await new Mattermost().execute.call(server.ctx);
+
+    expect(server.posts).toHaveLength(2);
+    expect(server.posts[0].root_id).toBe("deleted-root");
+    expect(server.posts[1]).toEqual({
+      channel_id: "chan-1",
+      message: "hello",
+      file_ids: ["file-1"],
+    });
+    expect(server.getMapping()).toBe("post-2");
+    expect(result[0][0].json).toMatchObject({
+      post_id: "post-2",
+      file_ids: ["file-1"],
+      thread_group_key: "incident-42",
+      thread_root_post_id: null,
+    });
+  });
+
+  it("later items with the same key reply to the new root", async () => {
+    const server = createServer({ itemCount: 3 });
+    const result = await new Mattermost().execute.call(server.ctx);
+
+    expect(result[0].map((r) => r.json.thread_root_post_id)).toEqual([
+      null,
+      "post-2",
+      "post-2",
+    ]);
+    expect(server.getPuts()).toBe(1);
+  });
+
+  it("also recovers when the root is in another channel (NodeApiError shape)", async () => {
+    const server = createServer({
+      postError: Object.assign(new Error("Bad request"), {
+        httpCode: "400",
+        context: {
+          data: { id: "api.post.create_post.channel_root_id.app_error" },
+        },
+      }),
+    });
+    await new Mattermost().execute.call(server.ctx);
+    expect(server.getMapping()).toBe("post-2");
+  });
+
+  it("falls back to root_id from Extra Body Fields, as when no mapping exists", async () => {
+    const server = createServer({
+      advancedOptions: { extraBodyFields: { root_id: "json-root" } },
+    });
+    await new Mattermost().execute.call(server.ctx);
+    expect(server.posts.map((p) => p.root_id)).toEqual([
+      "deleted-root",
+      "json-root",
+    ]);
+  });
+
+  it("does not retry other errors", async () => {
+    for (const postError of [
+      new Error("socket hang up"),
+      Object.assign(new Error("Forbidden"), {
+        response: {
+          status: 403,
+          data: { id: "api.context.permissions.app_error" },
+        },
+      }),
+    ]) {
+      const server = createServer({ postError });
+      const result = await new Mattermost().execute.call(server.ctx);
+      expect(result[0][0].json).toEqual({ error: postError.message });
+      expect(server.posts).toHaveLength(1);
+      expect(server.getPuts()).toBe(0);
+    }
+  });
+
+  it("does not retry when Root Post ID is set explicitly", async () => {
+    const server = createServer({ params: { rootId: "deleted-root" } });
+    const result = await new Mattermost().execute.call(server.ctx);
+    expect(result[0][0].json.error).toBeDefined();
+    expect(server.posts).toHaveLength(1);
+    expect(server.getPuts()).toBe(0);
+  });
+});
