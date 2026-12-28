@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import {
   type IDataObject,
   type IExecuteFunctions,
+  type ILoadOptionsFunctions,
   type INodeExecutionData,
+  type INodeListSearchResult,
+  type INodeProperties,
   type INodeType,
   type INodeTypeDescription,
   NodeApiError,
@@ -44,6 +47,19 @@ interface PostResponse {
   message: string;
   file_ids?: string[];
   create_at: number;
+}
+
+interface ChannelResponse {
+  id: string;
+  team_id: string;
+  type: string;
+  display_name: string;
+  name: string;
+}
+
+interface TeamResponse {
+  id: string;
+  display_name: string;
 }
 
 // Exceptions where subtype alone is not a usable file extension
@@ -145,6 +161,36 @@ function withExecutionLink(
   return `${message}\n\n${link}`;
 }
 
+const CHANNEL_MODES: INodeProperties["modes"] = [
+  {
+    displayName: "From List",
+    name: "list",
+    type: "list",
+    typeOptions: {
+      searchListMethod: "searchChannels",
+      searchable: true,
+    },
+  },
+  {
+    displayName: "By ID",
+    name: "id",
+    type: "string",
+    placeholder: "e.g. 4xp9fdt77pncbef59f4k1qe83o",
+  },
+];
+
+/**
+ * Reads a channel parameter. Workflows saved before the channel list existed have
+ * a plain ID here instead of a resource locator, and so do some expressions.
+ */
+function toChannelId(param: unknown): string {
+  const value =
+    typeof param === "object" && param !== null
+      ? (param as { value?: unknown }).value
+      : param;
+  return typeof value === "string" ? value : "";
+}
+
 export class Mattermost implements INodeType {
   description: INodeTypeDescription = {
     displayName: "Mattermost @a24k",
@@ -169,12 +215,14 @@ export class Mattermost implements INodeType {
     ],
     properties: [
       {
-        displayName: "Channel ID",
+        displayName: "Channel",
         name: "channelId",
-        type: "string",
+        type: "resourceLocator",
         required: true,
-        default: "",
-        description: "The ID of the channel to post to",
+        default: { mode: "list", value: "" },
+        description:
+          "The channel to post to. The list shows the channels that the account of the credential has joined.",
+        modes: CHANNEL_MODES,
       },
       {
         displayName: "Message (optional)",
@@ -414,15 +462,16 @@ export class Mattermost implements INodeType {
             type: "string",
             default: "",
             description:
-              "Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set.",
+              "Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set.",
           },
           {
-            displayName: "Channel ID for Test Run",
+            displayName: "Channel for Test Run",
             name: "testChannelId",
-            type: "string",
-            default: "",
+            type: "resourceLocator",
+            default: { mode: "list", value: "" },
             description:
-              "When set, posts are sent to this channel instead of Channel ID during test executions. Useful for routing test runs to a sandbox channel without modifying the main Channel ID.",
+              "When set, posts are sent to this channel instead of Channel during test executions. Useful for routing test runs to a sandbox channel without modifying the main Channel.",
+            modes: CHANNEL_MODES,
           },
           {
             displayName: "Update Root Post",
@@ -445,6 +494,60 @@ export class Mattermost implements INodeType {
     ],
   };
 
+  methods = {
+    listSearch: {
+      async searchChannels(
+        this: ILoadOptionsFunctions,
+        filter?: string,
+      ): Promise<INodeListSearchResult> {
+        const credentials = await this.getCredentials("mattermostApi");
+        const baseUrl = (credentials.baseUrl as string).replace(/\/$/, "");
+        const get = (path: string): Promise<unknown> =>
+          this.helpers.httpRequest({
+            method: "GET",
+            url: `${baseUrl}/api/v4/users/me/${path}`,
+            headers: { Authorization: `Bearer ${credentials.accessToken}` },
+            json: true,
+            skipSslCertificateValidation:
+              credentials.allowUnauthorizedCerts as boolean,
+          });
+
+        // Direct and group messages are left out: they have no usable display name
+        const channels = ((await get("channels")) as ChannelResponse[]).filter(
+          ({ type }) => type === "O" || type === "P",
+        );
+
+        // Every team has channels like Town Square, so name the team if there are several
+        const teamNames = new Map<string, string>();
+        if (new Set(channels.map((c) => c.team_id)).size > 1) {
+          for (const team of (await get("teams")) as TeamResponse[]) {
+            teamNames.set(team.id, team.display_name);
+          }
+        }
+
+        const query = filter?.trim().toLowerCase() ?? "";
+        const results = channels
+          .map((channel) => {
+            const team = teamNames.get(channel.team_id);
+            return {
+              name: team
+                ? `${channel.display_name} (${team})`
+                : channel.display_name,
+              value: channel.id,
+              urlName: channel.name,
+            };
+          })
+          .filter(
+            ({ name, urlName }) =>
+              name.toLowerCase().includes(query) || urlName.includes(query),
+          )
+          .map(({ name, value }) => ({ name, value }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        return { results };
+      },
+    },
+  };
+
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
     const items = this.getInputData();
     const returnData: INodeExecutionData[] = [];
@@ -460,7 +563,7 @@ export class Mattermost implements INodeType {
 
     for (let i = 0; i < items.length; i++) {
       try {
-        const channelId = this.getNodeParameter("channelId", i) as string;
+        const channelId = toChannelId(this.getNodeParameter("channelId", i));
         const message = this.getNodeParameter("message", i) as string;
         const rootId = this.getNodeParameter("rootId", i) as string;
         const uiFilesParam = (this.getNodeParameter("files", i, "") as string)
@@ -506,7 +609,7 @@ export class Mattermost implements INodeType {
         const uploadFilesSequentially =
           (advancedOptions.uploadFilesSequentially as boolean) ?? false;
 
-        const testChannelId = (advancedOptions.testChannelId as string) ?? "";
+        const testChannelId = toChannelId(advancedOptions.testChannelId);
         const effectiveChannelId =
           testChannelId && this.getMode() === "manual"
             ? testChannelId

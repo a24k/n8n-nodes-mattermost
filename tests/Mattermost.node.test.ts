@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import type { IExecuteFunctions, INodeExecutionData } from "n8n-workflow";
+import type {
+  IExecuteFunctions,
+  ILoadOptionsFunctions,
+  INodeExecutionData,
+} from "n8n-workflow";
 import { Mattermost } from "../src/nodes/Mattermost/Mattermost.node";
 
 // Minimal mock factory for IExecuteFunctions
@@ -1123,7 +1127,7 @@ describe("Mattermost node description — testChannelId option", () => {
     expect(optionNames).toContain("testChannelId");
   });
 
-  it("testChannelId option is type string with empty default", () => {
+  it("testChannelId option is a resource locator with an empty default", () => {
     const node = new Mattermost();
     const advProp = node.description.properties.find(
       (p) => p.name === "advancedOptions",
@@ -1137,8 +1141,8 @@ describe("Mattermost node description — testChannelId option", () => {
           }>
         | undefined
     )?.find((o) => o.name === "testChannelId");
-    expect(opt?.type).toBe("string");
-    expect(opt?.default).toBe("");
+    expect(opt?.type).toBe("resourceLocator");
+    expect(opt?.default).toEqual({ mode: "list", value: "" });
   });
 });
 
@@ -2444,5 +2448,146 @@ describe("Mattermost execute — Update Root Post", () => {
       });
       expect(output[0]).not.toHaveProperty("error");
     }
+  });
+});
+
+describe("Mattermost execute — channel parameter formats", () => {
+  // Returns the channel that the message is posted to
+  async function postedChannel(
+    channelId: unknown,
+    testChannelId?: unknown,
+    mode = "manual",
+  ): Promise<unknown> {
+    let posted: unknown;
+    const ctx = createMockExecuteFunctions({
+      getMode: () => mode,
+      getNodeParameter: (param: string) => {
+        if (param === "channelId") return channelId;
+        if (param === "attachments") return {};
+        if (param === "advancedOptions") {
+          return testChannelId === undefined ? {} : { testChannelId };
+        }
+        return "";
+      },
+      httpRequest: async (opts: unknown) => {
+        posted = (opts as { body: { channel_id: string } }).body.channel_id;
+        return { id: "p" };
+      },
+    });
+    await new Mattermost().execute.call(ctx);
+    return posted;
+  }
+
+  const locator = (value: string, mode = "list") => ({
+    __rl: true,
+    mode,
+    value,
+    cachedResultName: "admin/logs",
+  });
+
+  it("keeps typeVersion 1, so that saved plain IDs are not dropped", () => {
+    expect(new Mattermost().description.version).toBe(1);
+  });
+
+  it("accepts a plain ID and both locator modes", async () => {
+    expect(await postedChannel("chan-1")).toBe("chan-1");
+    expect(await postedChannel(locator("chan-1"))).toBe("chan-1");
+    expect(await postedChannel(locator("chan-1", "id"))).toBe("chan-1");
+  });
+
+  it("accepts the same formats for the test channel", async () => {
+    expect(await postedChannel("chan-1", "test-1")).toBe("test-1");
+    expect(await postedChannel(locator("chan-1"), locator("test-1"))).toBe(
+      "test-1",
+    );
+    expect(await postedChannel("chan-1", locator("test-1"), "trigger")).toBe(
+      "chan-1",
+    );
+  });
+
+  it("treats an empty test channel as not set", async () => {
+    expect(await postedChannel("chan-1", "")).toBe("chan-1");
+    expect(await postedChannel("chan-1", locator(""))).toBe("chan-1");
+  });
+});
+
+describe("Mattermost listSearch — searchChannels", () => {
+  const channel = (
+    id: string,
+    display_name: string,
+    name: string,
+    type = "O",
+    team_id = "team-1",
+  ) => ({ id, display_name, name, type, team_id });
+
+  async function search(channels: unknown[], filter?: string) {
+    const requests: Array<Record<string, unknown>> = [];
+    const ctx = {
+      getCredentials: async () => ({
+        baseUrl: "https://mm.example.com/",
+        accessToken: "tok",
+        allowUnauthorizedCerts: true,
+      }),
+      helpers: {
+        httpRequest: async (opts: Record<string, unknown>) => {
+          requests.push(opts);
+          return String(opts.url).endsWith("/teams")
+            ? [
+                { id: "team-1", display_name: "Home" },
+                { id: "team-2", display_name: "Work" },
+              ]
+            : channels;
+        },
+      },
+    } as unknown as ILoadOptionsFunctions;
+    const { results } =
+      await new Mattermost().methods.listSearch.searchChannels.call(
+        ctx,
+        filter,
+      );
+    return { results, requests };
+  }
+
+  it("lists joined channels by name, without direct and group messages", async () => {
+    const { results, requests } = await search([
+      channel("c2", "Town Square", "town-square"),
+      channel("c1", "admin/logs", "admin-logs", "P"),
+      channel("c3", "", "u1__u2", "D", ""),
+      channel("c4", "ann, bob, cat", "0123abcd", "G", ""),
+    ]);
+    expect(results).toEqual([
+      { name: "admin/logs", value: "c1" },
+      { name: "Town Square", value: "c2" },
+    ]);
+    // A single team needs no team names
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      url: "https://mm.example.com/api/v4/users/me/channels",
+      headers: { Authorization: "Bearer tok" },
+      skipSslCertificateValidation: true,
+    });
+  });
+
+  it("filters by the shown name and the URL name, ignoring case", async () => {
+    const channels = [
+      channel("c1", "admin/logs", "admin-logs"),
+      channel("c2", "Town Square", "town-square"),
+    ];
+    const ids = async (filter: string) =>
+      (await search(channels, filter)).results.map((r) => r.value);
+    expect(await ids("ADMIN/")).toEqual(["c1"]);
+    expect(await ids(" town-s ")).toEqual(["c2"]);
+    expect(await ids("nothing")).toEqual([]);
+  });
+
+  it("adds the team name when the channels are in several teams", async () => {
+    const { results } = await search([
+      channel("c2", "Town Square", "town-square", "O", "team-2"),
+      channel("c1", "Town Square", "town-square", "O", "team-1"),
+    ]);
+    expect(results).toEqual([
+      { name: "Town Square (Home)", value: "c1" },
+      { name: "Town Square (Work)", value: "c2" },
+    ]);
   });
 });

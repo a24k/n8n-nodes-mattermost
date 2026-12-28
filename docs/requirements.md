@@ -25,16 +25,26 @@ A single **Post Message** operation covers all cases: plain posts, file-attached
 
 #### Top-level
 
-UI order: Channel ID → Message → Root Post ID → Files → Attachments.
+UI order: Channel → Message → Root Post ID → Files → Attachments.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | Credential | `mattermostApi` | ✅ | Reuses the credential type from `n8n-nodes-base` |
-| Channel ID | `string` | ✅ | Target channel ID |
+| Channel (`channelId`) | `resourceLocator` | ✅ | Target channel (see below) |
 | Message | `string` | — | Post body (Markdown supported) |
 | Root Post ID | `string` | — | Parent post ID for thread replies |
 | Files | `string` | — | Comma-separated binary property names (see below) |
 | Attachments | `fixedCollection` | — | Rich message attachments (see below) |
+
+#### Channel
+
+**Channel** and **Channel for Test Run** are `resourceLocator` fields with the modes `list` (default) and `id`.
+
+- The list has the public and private channels that the account of the credential has joined, sorted by display name. Direct and group messages are left out, because they have no usable display name; their IDs work in `id` mode.
+- When the channels belong to more than one team, the team name is added: `Town Square (My Team)`.
+- The search ignores case and matches the shown name and the name in the channel URL.
+- Before 0.7.0 both fields were strings. The node still accepts a plain string, and `typeVersion` stays 1: with a new version, n8n would drop the saved string when a node is switched to it.
+- An empty Channel for Test Run counts as not set.
 
 #### Files
 
@@ -91,8 +101,8 @@ Added after `Attachments`.
 |--------|------|------|---------|-------------|
 | Execution Link | `executionLink` | `options` | `end` | Adds a line that links to the n8n execution. `end`: at the end of the message; `afterFirstLine`: below its first line. No line is added unless the option is added. |
 | Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). |
-| Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
-| Channel ID for Test Run | `testChannelId` | `string` | `""` | When set, posts are sent to this channel instead of Channel ID during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. Corresponds to `$execution.mode === "test"` in n8n expressions. |
+| Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
+| Channel for Test Run | `testChannelId` | `resourceLocator` | empty | When set, posts are sent to this channel instead of Channel during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel. Corresponds to `$execution.mode === "test"` in n8n expressions. |
 | Update Root Post | `updateRootPost` | `boolean` | `false` | In a Thread Group Key thread, keeps the latest content in the root post and all of the history in the replies. |
 | Upload Files Sequentially | `uploadFilesSequentially` | `boolean` | `false` | When enabled, files are uploaded one at a time in the listed order. Use to control display order. Parallel upload (default) is faster but does not guarantee order. |
 
@@ -129,7 +139,7 @@ The final post body is built in two passes.
 
 | UI field | Post body key | Rule |
 |----------|---------------|------|
-| Channel ID | `channel_id` | UI always wins; overridden by `testChannelId` when non-empty and execution mode is `"manual"` (test run) |
+| Channel | `channel_id` | UI always wins; overridden by `testChannelId` when non-empty and execution mode is `"manual"` (test run) |
 | Message | `message` | UI wins if non-empty |
 | Root Post ID | `root_id` | UI wins if non-empty; Thread Group Key lookup second; JSON value last |
 
@@ -238,6 +248,8 @@ This output also applies when only some of the files could be uploaded, in both 
 
 | Operation | Endpoint |
 |-----------|----------|
+| List joined channels | `GET /api/v4/users/me/channels` (Mattermost 6.1 or later) |
+| List team names | `GET /api/v4/users/me/teams` |
 | File upload | `POST /api/v4/files?channel_id=<id>` |
 | Create post | `POST /api/v4/posts` |
 | Edit root post | `PUT /api/v4/posts/{post_id}/patch` |
@@ -270,7 +282,6 @@ File upload uses `multipart/form-data` with field name **`files`** (plural). `ch
 
 ## Out of Scope (Future Consideration)
 
-- Channel dropdown selection (Team → Channel picker)
 - File upload as a standalone operation
 - Additional Fields escape hatch (arbitrary key/value props)
 - Message delete, and editing posts other than the root post of a Thread Group Key thread
