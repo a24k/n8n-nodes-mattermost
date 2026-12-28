@@ -89,10 +89,19 @@ Added after `Attachments`.
 
 | Option | Name | Type | Default | Description |
 |--------|------|------|---------|-------------|
+| Execution Link | `executionLink` | `options` | `end` | Adds a line that links to the n8n execution. `end`: at the end of the message; `afterFirstLine`: below its first line. No line is added unless the option is added. |
 | Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). |
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel ID for Test Run | `testChannelId` | `string` | `""` | When set, posts are sent to this channel instead of Channel ID during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. Corresponds to `$execution.mode === "test"` in n8n expressions. |
 | Upload Files Sequentially | `uploadFilesSequentially` | `boolean` | `false` | When enabled, files are uploaded one at a time in the listed order. Use to control display order. Parallel upload (default) is faster but does not guarantee order. |
+
+**Execution Link rules:**
+
+- Line format: `` [<workflow name>](<instance URL>/workflow/<workflow ID>/executions/<execution ID>) `<mode>` ``. The mode is `test` for manual executions and `production` otherwise, as in `$execution.mode`. `\`, `[` and `]` in the name are escaped.
+- The instance URL comes from `getInstanceBaseUrl()`.
+- The line is added to the final message, after the Extra Body Fields merge. If the message is empty, the line becomes the message.
+- `end` puts a blank line before it, so that it does not become part of a list or quote that ends the message.
+- Within one run of the node, only the first post to each thread gets the line. A root post and its replies count as one thread. Posts outside a thread each get it.
 
 **Extra Body Fields merge rules:**
 
