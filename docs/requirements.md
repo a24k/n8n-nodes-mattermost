@@ -93,7 +93,7 @@ Added after `Attachments`.
 | Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). |
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel ID are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel ID for Test Run | `testChannelId` | `string` | `""` | When set, posts are sent to this channel instead of Channel ID during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel ID. Corresponds to `$execution.mode === "test"` in n8n expressions. |
-| Update Root Post | `updateRootPost` | `boolean` | `false` | When a post is a reply in a Thread Group Key thread, also replaces the message and attachments of the root post with those of the reply. |
+| Update Root Post | `updateRootPost` | `boolean` | `false` | In a Thread Group Key thread, keeps the latest content in the root post and all of the history in the replies. |
 | Upload Files Sequentially | `uploadFilesSequentially` | `boolean` | `false` | When enabled, files are uploaded one at a time in the listed order. Use to control display order. Parallel upload (default) is faster but does not guarantee order. |
 
 **Execution Link rules:**
@@ -106,11 +106,16 @@ Added after `Attachments`.
 
 **Update Root Post rules:**
 
-- Applies only to replies whose root comes from **Thread Group Key**. It does nothing for a post that becomes the root (including one that replaces a stale root), or when Root Post ID is set.
-- The reply is created first, then the root is edited. The replies keep the history.
+- Applies only to threads from **Thread Group Key**. It does nothing when Root Post ID is set.
+- **New thread** (including one that replaces a stale root): the post is created twice, first as the root and then as the first reply, because later updates overwrite the root. The mapping is saved in between.
+  - Files are attached only to the reply: Mattermost attaches a file to a single post.
+  - If the reply fails, the item fails like any other reply. The root and the mapping exist, so a retry adds the missing reply instead of a second root.
+  - A post with neither a message nor attachments (files only) is not repeated: later updates do not remove the files of the root.
+  - A post with `root_id` from Extra Body Fields is not a root and is not repeated.
+- **Existing thread**: the reply is created first, then the root is edited.
 - The root gets the final `message` and `props` of the reply, after the Extra Body Fields merge. `props` is sent even when empty, because Mattermost would keep the old attachments otherwise. Files and other body fields of the root are not changed.
 - A reply with neither a message nor attachments (files only) does not change the root.
-- With **Execution Link**, the root gets the line on every update, even when the reply does not, because the update replaces the whole message.
+- With **Execution Link**, the root gets the line on every update, even when the reply does not, because the update replaces the whole message. For the same reason, the line in a new root does not count as the link of the thread: the first reply gets it too.
 - When several items go to the same thread, each reply updates the root, so the last one remains.
 - If the edit fails, the item still succeeds, because the reply exists and a retry would repeat it. The reason is in `root_update_error`.
 
@@ -186,7 +191,9 @@ Other keys inside `extraBodyFields.props` are deep-merged; keys unique to JSON a
 
 ### Success (Update Root Post enabled)
 
-With **Thread Group Key**, `root_post_updated` is added: `true` if the root post was edited, `false` if not (new root post, reply with only files, or failed edit). `root_update_error` is added only when the edit failed.
+The post is always the reply, also when the run created the thread; `thread_root_post_id` is the root. It is `null` only when a files-only post became the root, or when Extra Body Fields set `root_id`.
+
+With **Thread Group Key**, `root_post_updated` is added: `true` if the root post was edited, `false` if not (new thread, reply with only files, or failed edit). `root_update_error` is added only when the edit failed.
 
 ```json
 {
@@ -252,9 +259,9 @@ File upload uses `multipart/form-data` with field name **`files`** (plural). `ch
 
 **`user_id` in PUT body:** Must be the bot's real user ID (fetched via `GET /api/v4/users/me`). The literal string `"me"` fails Mattermost's `IsValidId()` validation and causes a silent 400.
 
-**Preference PUT failure:** Silently ignored. The post output is returned normally with `thread_root_post_id: null`. The next invocation with the same key will create a new root post.
+**Preference PUT failure:** Silently ignored. The post output is returned normally. The next invocation with the same key will create a new root post.
 
-**Stale root post:** When a reply to the mapped root post is rejected because that root is no longer valid, the node posts once more as if no mapping existed, reusing the uploaded files, and overwrites the mapping with the new post. The output is that of a new root post (`thread_root_post_id: null`).
+**Stale root post:** When a reply to the mapped root post is rejected because that root is no longer valid, the node posts once more as if no mapping existed, reusing the uploaded files, and overwrites the mapping with the new post. The output is that of a new root post (`thread_root_post_id: null`, except with Update Root Post).
 
 - Only the error IDs `api.post.create_post.root_id.app_error` (deleted root) and `api.post.create_post.channel_root_id.app_error` (root in another channel) trigger this. Other errors are not retried, to avoid duplicate posts and split threads.
 - A root given by **Root Post ID** is never replaced; the error is returned.

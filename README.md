@@ -150,10 +150,10 @@ Add **Execution Link** under Advanced Options to see which execution sent a post
 
 ### Update root post
 
-For a workflow that regularly posts to the same thread, enable **Update Root Post** under Advanced Options, together with **Thread Group Key**. Each run still adds a reply, which keeps the history, and then replaces the message and attachments of the root post with those of the reply. The channel always shows the latest state.
+For a workflow that regularly posts to the same thread, enable **Update Root Post** under Advanced Options, together with **Thread Group Key**. Each run still adds a reply, and then replaces the message and attachments of the root post with those of the reply. The channel always shows the latest state, and the replies keep the full history: the run that starts a thread adds its content both as the root post and as the first reply.
 
 - Leave it off if the root post has its own content, such as a summary: the next reply would overwrite it.
-- Files of the root post do not change, and a reply with only files does not update it.
+- Files are attached to the replies, not to the root post, unless the first post has only files. A reply with only files does not update the root post.
 - With Execution Link, the root post always links to the execution that updated it last.
 - The account of the access token needs the permission to edit its own posts. The server setting that limits how long posts can be edited (`PostEditTimeLimit`) must allow for the lifetime of a thread.
 - If the update fails, the node still succeeds, because the reply was posted. The reason is in `root_update_error`.
@@ -188,7 +188,7 @@ When **Thread Group Key** is set, two additional fields are included:
 
 `thread_root_post_id` is `null` for a new root post and the root post ID for thread replies.
 
-With **Update Root Post**, `root_post_updated` tells whether the root post was edited. If the edit failed, `root_update_error` has the reason.
+With **Update Root Post**, the output describes the reply, also when the run started the thread, and `thread_root_post_id` is the root post. `root_post_updated` tells whether the root post was edited. If the edit failed, `root_update_error` has the reason.
 
 If the root post of a thread was deleted, the next post with the same key starts a new thread, and later posts follow it.
 

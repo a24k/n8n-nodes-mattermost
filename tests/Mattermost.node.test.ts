@@ -2125,7 +2125,13 @@ describe("Mattermost execute — Update Root Post", () => {
       attachments?: Record<string, unknown>;
       advancedOptions?: Record<string, unknown>;
     }>,
-    options: { mapping?: string; patchError?: unknown } = {},
+    options: {
+      mapping?: string;
+      patchError?: unknown;
+      replyError?: unknown;
+      mappingError?: unknown;
+      continueOnFail?: boolean;
+    } = {},
   ) {
     const posts: Array<Record<string, unknown>> = [];
     const patches: Array<{ url: string; body: unknown }> = [];
@@ -2134,6 +2140,7 @@ describe("Mattermost execute — Update Root Post", () => {
     const ctx = createMockExecuteFunctions({
       getInputData: () => items.map(() => ({ json: {} })),
       getMode: () => "trigger",
+      continueOnFail: () => options.continueOnFail ?? false,
       getNodeParameter: (param: string, i: number) => {
         if (param === "channelId") return "chan-1";
         if (param === "attachments") return items[i].attachments ?? {};
@@ -2161,6 +2168,8 @@ describe("Mattermost execute — Update Root Post", () => {
           throw { response: { status: 404 } };
         }
         if (o.method === "PUT") {
+          calls.push("map");
+          if (options.mappingError) throw options.mappingError;
           mapping = (o.body as Array<{ value: string }>)[0].value;
           return {};
         }
@@ -2172,13 +2181,20 @@ describe("Mattermost execute — Update Root Post", () => {
             },
           };
         }
+        if (body.root_id && options.replyError) throw options.replyError;
         calls.push("post");
         posts.push(body);
         return { ...body, id: `post-${posts.length}`, create_at: 1 };
       },
     });
     const [output] = await new Mattermost().execute.call(ctx);
-    return { posts, patches, calls, output: output.map((o) => o.json) };
+    return {
+      posts,
+      patches,
+      calls,
+      mapping,
+      output: output.map((o) => o.json),
+    };
   }
 
   it("is off by default", async () => {
@@ -2261,20 +2277,100 @@ describe("Mattermost execute — Update Root Post", () => {
     expect(output[0].root_post_updated).toBe(false);
   });
 
-  it("does not edit a root that was just created, but later items do", async () => {
+  it("repeats a new root as the first reply, and later items update the root", async () => {
     for (const mapping of [undefined, "deleted-root"]) {
-      const { patches, output } = await run(
-        [{ message: "a" }, { message: "b" }],
+      const attachments = { attachment: [{ fallback: "f" }] };
+      const { posts, patches, calls, output } = await run(
+        [{ message: "a", files: "data", attachments }, { message: "b" }],
         { mapping },
       );
+      expect(calls).toEqual(["post", "map", "post", "post", "patch"]);
+      const content = {
+        channel_id: "chan-1",
+        message: "a",
+        props: { attachments: [{ fallback: "f" }] },
+      };
+      // Mattermost attaches a file to one post only: the reply, which stays
+      expect(posts).toEqual([
+        content,
+        { ...content, file_ids: ["file-1"], root_id: "post-1" },
+        { channel_id: "chan-1", message: "b", root_id: "post-1" },
+      ]);
       expect(patches).toEqual([
         {
           url: "https://mattermost.example.com/api/v4/posts/post-1/patch",
           body: { message: "b", props: {} },
         },
       ]);
-      expect(output.map((o) => o.root_post_updated)).toEqual([false, true]);
+      expect(output).toMatchObject([
+        {
+          post_id: "post-2",
+          file_ids: ["file-1"],
+          thread_root_post_id: "post-1",
+          root_post_updated: false,
+        },
+        {
+          post_id: "post-3",
+          thread_root_post_id: "post-1",
+          root_post_updated: true,
+        },
+      ]);
     }
+  });
+
+  it("does not repeat a root with only files, which later updates keep", async () => {
+    const { posts, output } = await run([{ files: "data" }]);
+    expect(posts).toEqual([{ channel_id: "chan-1", file_ids: ["file-1"] }]);
+    expect(output[0]).toMatchObject({
+      post_id: "post-1",
+      thread_root_post_id: null,
+      root_post_updated: false,
+    });
+  });
+
+  it("does not repeat a post that replies to root_id from Extra Body Fields", async () => {
+    const { posts } = await run([
+      {
+        message: "a",
+        advancedOptions: { extraBodyFields: { root_id: "json-root" } },
+      },
+    ]);
+    expect(posts.map((p) => p.root_id)).toEqual(["json-root"]);
+  });
+
+  it("fails when the first reply fails, with the mapping saved for a retry", async () => {
+    const replyError = new Error("socket hang up");
+    const first = await run([{ message: "a", files: "data" }], {
+      replyError,
+      continueOnFail: true,
+    });
+    expect(first.calls).toEqual(["post", "map"]);
+    expect(first.mapping).toBe("post-1");
+    expect(first.output).toEqual([
+      { error: "socket hang up", uploaded_file_ids: ["file-1"] },
+    ]);
+    await expect(run([{ message: "a" }], { replyError })).rejects.toThrow(
+      "socket hang up",
+    );
+
+    const retry = await run([{ message: "a", files: "data" }], {
+      mapping: first.mapping,
+    });
+    expect(retry.posts).toEqual([
+      {
+        channel_id: "chan-1",
+        message: "a",
+        file_ids: ["file-1"],
+        root_id: "post-1",
+      },
+    ]);
+  });
+
+  it("still adds the first reply when the mapping cannot be saved", async () => {
+    const { posts } = await run([{ message: "a" }], {
+      mappingError: new Error("forbidden"),
+    });
+    expect(posts.map((p) => p.root_id)).toEqual([undefined, "post-1"]);
   });
 
   it("is ignored with Root Post ID, or without Thread Group Key", async () => {
@@ -2303,6 +2399,19 @@ describe("Mattermost execute — Update Root Post", () => {
     expect(patches.map((p) => (p.body as { message: string }).message)).toEqual(
       [`a\n\n${LINK}`, `b\n\n${LINK}`],
     );
+  });
+
+  it("links both a new root and its first reply, but not later replies", async () => {
+    const advancedOptions = { executionLink: "end" };
+    const { posts } = await run([
+      { message: "a", advancedOptions },
+      { message: "b", advancedOptions },
+    ]);
+    expect(posts.map((p) => p.message)).toEqual([
+      `a\n\n${LINK}`,
+      `a\n\n${LINK}`,
+      "b",
+    ]);
   });
 
   it("still succeeds when only the update fails, and reports the reason", async () => {

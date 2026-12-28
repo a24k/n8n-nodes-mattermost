@@ -91,6 +91,7 @@ Use Mattermost API v4 only.
 **Edit post** — `PUT /api/v4/posts/{post_id}/patch`
 - `props` is replaced as a whole; if it is omitted, the old attachments stay. Mattermost itself keeps `from_bot` and similar markers.
 - Omitting `file_ids` keeps the files
+- A file belongs to one post: Mattermost drops a file ID that is already attached to another post
 
 **Preferences API (Thread Group Key backing store)**
 - Look up: `GET /api/v4/users/me/preferences/{category}/name/{name}`
