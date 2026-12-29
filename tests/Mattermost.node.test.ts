@@ -1,9 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
-import type {
-  IExecuteFunctions,
-  ILoadOptionsFunctions,
-  INodeExecutionData,
+import {
+  type IExecuteFunctions,
+  type ILoadOptionsFunctions,
+  type INode,
+  type INodeExecutionData,
+  NodeHelpers,
 } from "n8n-workflow";
 import { Mattermost } from "../src/nodes/Mattermost/Mattermost.node";
 
@@ -2416,6 +2418,125 @@ describe("Mattermost execute — Update Root Post", () => {
       `a\n\n${LINK}`,
       "b",
     ]);
+  });
+
+  it("offers the root post content only while Update Root Post is on", () => {
+    const node = {
+      typeVersion: 1,
+      parameters: {},
+    } as unknown as INode;
+    const { description } = new Mattermost();
+    const content = {
+      rootPostMessage: "short",
+      rootPostAttachments: { attachment: [{ fallback: "f" }] },
+    };
+    for (const updateRootPost of [true, false, undefined]) {
+      const params = NodeHelpers.getNodeParameters(
+        description.properties,
+        { advancedOptions: { updateRootPost, ...content } },
+        false,
+        false,
+        node,
+        description,
+      );
+      const options = params?.advancedOptions as Record<string, unknown>;
+      expect(options?.rootPostMessage).toBe(
+        updateRootPost ? "short" : undefined,
+      );
+      expect(options?.rootPostAttachments !== undefined).toBe(
+        updateRootPost === true,
+      );
+    }
+  });
+
+  it("shows only its own content in the root when any is set", async () => {
+    const attachments = { attachment: [{ fallback: "reply" }] };
+    const extraBodyFields = {
+      props: { custom: 1, attachments: [{ fallback: "JSON" }] },
+    };
+    const own = { attachment: [{ fallback: "root", color: "good" }] };
+    const { posts, patches } = await run(
+      [
+        { rootPostMessage: "short" },
+        { rootPostAttachments: own },
+        { rootPostMessage: "short", rootPostAttachments: own },
+        { rootPostMessage: "", rootPostAttachments: {} },
+      ].map((content) => ({
+        message: "details",
+        attachments,
+        advancedOptions: { extraBodyFields, ...content },
+      })),
+      { mapping: "root-1" },
+    );
+    const replyContent = {
+      message: "details",
+      props: {
+        custom: 1,
+        attachments: [{ fallback: "JSON" }, { fallback: "reply" }],
+      },
+    };
+    for (const post of posts) expect(post).toMatchObject(replyContent);
+    const rootAttachments = own.attachment;
+    expect(patches.map((p) => p.body)).toEqual([
+      { message: "short", props: { custom: 1 } },
+      { message: "", props: { custom: 1, attachments: rootAttachments } },
+      { message: "short", props: { custom: 1, attachments: rootAttachments } },
+      replyContent,
+    ]);
+  });
+
+  it("starts a thread with the root's own content, and replies with the rest", async () => {
+    for (const mapping of [undefined, "deleted-root"]) {
+      const { posts, calls } = await run(
+        [
+          {
+            message: "details",
+            files: "data",
+            attachments: { attachment: [{ fallback: "f" }] },
+            advancedOptions: {
+              rootPostMessage: "short",
+              executionLink: "end",
+            },
+          },
+        ],
+        { mapping },
+      );
+      expect(calls).toEqual(["post", "map", "post"]);
+      expect(posts).toEqual([
+        { channel_id: "chan-1", message: `short\n\n${LINK}`, props: {} },
+        {
+          channel_id: "chan-1",
+          message: `details\n\n${LINK}`,
+          props: { attachments: [{ fallback: "f" }] },
+          file_ids: ["file-1"],
+          root_id: "post-1",
+        },
+      ]);
+    }
+  });
+
+  it("writes the root's own content also when the reply has only files", async () => {
+    const item = {
+      files: "data",
+      advancedOptions: { rootPostMessage: "short" },
+    };
+    const { posts, patches } = await run([item, item]);
+    expect(posts).toEqual([
+      { channel_id: "chan-1", message: "short", props: {} },
+      { channel_id: "chan-1", file_ids: ["file-1"], root_id: "post-1" },
+      { channel_id: "chan-1", file_ids: ["file-1"], root_id: "post-1" },
+    ]);
+    expect(patches.map((p) => p.body)).toEqual([
+      { message: "short", props: {} },
+    ]);
+  });
+
+  it("does not start a thread with a root alone when the reply is empty", async () => {
+    // The only request is the empty post itself, which Mattermost refuses
+    const { posts } = await run([
+      { advancedOptions: { rootPostMessage: "short" } },
+    ]);
+    expect(posts).toEqual([{ channel_id: "chan-1" }]);
   });
 
   it("still succeeds when only the update fails, and reports the reason", async () => {
