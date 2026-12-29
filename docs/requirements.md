@@ -104,6 +104,8 @@ Added after `Attachments`.
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel for Test Run | `testChannelId` | `resourceLocator` | empty | When set, posts are sent to this channel instead of Channel during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel. Corresponds to `$execution.mode === "test"` in n8n expressions. |
 | Update Root Post | `updateRootPost` | `boolean` | `false` | In a Thread Group Key thread, keeps the latest content in the root post and all of the history in the replies. |
+| Root Post Message | `rootPostMessage` | `string` | `""` | Message of the root post, if it should differ from the reply. Shown only when Update Root Post is on. |
+| Root Post Attachments | `rootPostAttachments` | `fixedCollection` | `{}` | Attachments of the root post, with the same fields as Attachments. Shown only when Update Root Post is on. |
 | Upload Files Sequentially | `uploadFilesSequentially` | `boolean` | `false` | When enabled, files are uploaded one at a time in the listed order. Use to control display order. Parallel upload (default) is faster but does not guarantee order. |
 
 **Execution Link rules:**
@@ -117,15 +119,17 @@ Added after `Attachments`.
 **Update Root Post rules:**
 
 - Applies only to threads from **Thread Group Key**. It does nothing when Root Post ID is set.
-- **New thread** (including one that replaces a stale root): the post is created twice, first as the root and then as the first reply, because later updates overwrite the root. The mapping is saved in between.
+- **Root content**: if Root Post Message or Root Post Attachments is set, the root gets only those two, and nothing is filled in from the reply. If both are empty, it gets the final `message` and `props.attachments` of the reply, after the Extra Body Fields merge. An expression that returns an empty value counts as empty.
+- **New thread** (including one that replaces a stale root): two posts are created, first the root with the root content and then the first reply, because later updates overwrite the root. The mapping is saved in between.
   - Files are attached only to the reply: Mattermost attaches a file to a single post.
   - If the reply fails, the item fails like any other reply. The root and the mapping exist, so a retry adds the missing reply instead of a second root.
-  - A post with neither a message nor attachments (files only) is not repeated: later updates do not remove the files of the root.
+  - Without own root content, a post with neither a message nor attachments (files only) is not repeated: later updates do not remove the files of the root.
+  - With own root content, no separate root is created when the reply would be empty: Mattermost refuses an empty reply, which would leave the root alone.
   - A post with `root_id` from Extra Body Fields is not a root and is not repeated.
-  - An @mention notifies for both posts.
-- **Existing thread**: the reply is created first, then the root is edited. Mattermost does not notify for the edit, so an @mention notifies once.
-- The root gets the final `message` and `props` of the reply, after the Extra Body Fields merge. `props` is sent even when empty, because Mattermost would keep the old attachments otherwise. Files and other body fields of the root are not changed.
-- A reply with neither a message nor attachments (files only) does not change the root.
+  - An @mention that is in both posts notifies twice.
+- **Existing thread**: the reply is created first, then the root is edited. Mattermost does not notify for the edit, so only an @mention in the reply notifies.
+- Other keys in the `props` of Extra Body Fields go to both the root and the reply. `props` is sent even when empty, because Mattermost would keep the old attachments otherwise. Files and other body fields of the root are not changed.
+- A reply with neither a message nor attachments (files only) does not change the root, unless the root has its own content.
 - With **Execution Link**, the root gets the line on every update, even when the reply does not, because the update replaces the whole message. For the same reason, the line in a new root does not count as the link of the thread: the first reply gets it too.
 - When several items go to the same thread, each reply updates the root, so the last one remains.
 - If the edit fails, the item still succeeds, because the reply exists and a retry would repeat it. The reason is in `root_update_error`.

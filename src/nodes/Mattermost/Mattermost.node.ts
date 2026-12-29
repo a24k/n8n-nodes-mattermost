@@ -6,6 +6,7 @@ import {
   type INodeExecutionData,
   type INodeListSearchResult,
   type INodeProperties,
+  type INodePropertyCollection,
   type INodeType,
   type INodeTypeDescription,
   NodeApiError,
@@ -35,6 +36,28 @@ interface Attachment {
   footer_icon?: string;
   fields?: AttachmentField[];
   [key: string]: unknown;
+}
+
+/** Value of a parameter that has the fields of `ATTACHMENT_GROUPS`. */
+interface AttachmentsParam {
+  attachment?: Array<{
+    fallback: string;
+    color?: string;
+    text?: string;
+    options?: {
+      pretext?: string;
+      title?: string;
+      title_link?: string;
+      author_name?: string;
+      author_link?: string;
+      author_icon?: string;
+      image_url?: string;
+      thumb_url?: string;
+      footer?: string;
+      footer_icon?: string;
+    };
+    fields?: { field?: AttachmentField[] };
+  }>;
 }
 
 interface FileUploadResponse {
@@ -191,6 +214,197 @@ function toChannelId(param: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+const ATTACHMENT_GROUPS: INodePropertyCollection[] = [
+  {
+    name: "attachment",
+    displayName: "Attachment",
+    values: [
+      {
+        displayName: "Fallback",
+        name: "fallback",
+        type: "string",
+        required: true,
+        default: "",
+        description:
+          "Plain-text fallback for notifications and unsupported clients",
+      },
+      {
+        displayName: "Color (optional)",
+        name: "color",
+        type: "string",
+        default: "",
+        description: "Left border color: #hex value or good / warning / danger",
+      },
+      {
+        displayName: "Text (optional)",
+        name: "text",
+        type: "string",
+        typeOptions: {
+          rows: 3,
+        },
+        default: "",
+        description: "Attachment body (Markdown and @mention supported)",
+      },
+      {
+        displayName: "Attachment Options",
+        name: "options",
+        type: "collection",
+        placeholder: "Add Option",
+        default: {},
+        options: [
+          {
+            displayName: "Author Icon",
+            name: "author_icon",
+            type: "string",
+            default: "",
+            description: "Author icon URL (16×16px)",
+          },
+          {
+            displayName: "Author Link",
+            name: "author_link",
+            type: "string",
+            default: "",
+            description: "URL for the author name",
+          },
+          {
+            displayName: "Author Name",
+            name: "author_name",
+            type: "string",
+            default: "",
+            description: "Author display name",
+          },
+          {
+            displayName: "Footer",
+            name: "footer",
+            type: "string",
+            default: "",
+            description: "Footer text",
+          },
+          {
+            displayName: "Footer Icon",
+            name: "footer_icon",
+            type: "string",
+            default: "",
+            description: "Footer icon URL",
+          },
+          {
+            displayName: "Image URL",
+            name: "image_url",
+            type: "string",
+            default: "",
+            description: "Image displayed below the body (max 400×300px)",
+          },
+          {
+            displayName: "Pretext",
+            name: "pretext",
+            type: "string",
+            default: "",
+            description:
+              "Text displayed above the attachment (@mention supported)",
+          },
+          {
+            displayName: "Thumb URL",
+            name: "thumb_url",
+            type: "string",
+            default: "",
+            description: "Thumbnail displayed on the right side (75×75px)",
+          },
+          {
+            displayName: "Title",
+            name: "title",
+            type: "string",
+            default: "",
+            description: "Title text",
+          },
+          {
+            displayName: "Title Link",
+            name: "title_link",
+            type: "string",
+            default: "",
+            description: "URL for the title",
+          },
+        ],
+      },
+      {
+        displayName: "Fields",
+        name: "fields",
+        type: "fixedCollection",
+        typeOptions: {
+          multipleValues: true,
+        },
+        default: {},
+        description:
+          "Tabular information within the attachment. Click Choose… to add a field.",
+        options: [
+          {
+            name: "field",
+            displayName: "Field",
+            values: [
+              {
+                displayName: "Title",
+                name: "title",
+                type: "string",
+                default: "",
+                description: "Column title",
+              },
+              {
+                displayName: "Value",
+                name: "value",
+                type: "string",
+                default: "",
+                description: "Column value (Markdown and @mention supported)",
+              },
+              {
+                displayName: "Short",
+                name: "short",
+                type: "boolean",
+                default: false,
+                description:
+                  "Whether to render side-by-side with adjacent fields",
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+];
+
+/** Converts the value of an attachments parameter to the format of the API. */
+function buildAttachments(param: AttachmentsParam | undefined): Attachment[] {
+  return (param?.attachment ?? []).map((att) => {
+    const result: Attachment = {
+      fallback: att.fallback,
+    };
+
+    if (att.color) result.color = att.color;
+    if (att.text) result.text = att.text;
+
+    const opts = att.options ?? {};
+    if (opts.pretext) result.pretext = opts.pretext;
+    if (opts.title) result.title = opts.title;
+    if (opts.title_link) result.title_link = opts.title_link;
+    if (opts.author_name) result.author_name = opts.author_name;
+    if (opts.author_link) result.author_link = opts.author_link;
+    if (opts.author_icon) result.author_icon = opts.author_icon;
+    if (opts.image_url) result.image_url = opts.image_url;
+    if (opts.thumb_url) result.thumb_url = opts.thumb_url;
+    if (opts.footer) result.footer = opts.footer;
+    if (opts.footer_icon) result.footer_icon = opts.footer_icon;
+
+    const fieldItems = att.fields?.field ?? [];
+    if (fieldItems.length > 0) {
+      result.fields = fieldItems.map((f) => ({
+        title: f.title,
+        value: f.value,
+        short: f.short,
+      }));
+    }
+
+    return result;
+  });
+}
+
 export class Mattermost implements INodeType {
   description: INodeTypeDescription = {
     displayName: "Mattermost @a24k",
@@ -260,166 +474,7 @@ export class Mattermost implements INodeType {
         default: {},
         description:
           "Rich message attachments (Slack-compatible format). Click Choose… to add an attachment.",
-        options: [
-          {
-            name: "attachment",
-            displayName: "Attachment",
-            values: [
-              {
-                displayName: "Fallback",
-                name: "fallback",
-                type: "string",
-                required: true,
-                default: "",
-                description:
-                  "Plain-text fallback for notifications and unsupported clients",
-              },
-              {
-                displayName: "Color (optional)",
-                name: "color",
-                type: "string",
-                default: "",
-                description:
-                  "Left border color: #hex value or good / warning / danger",
-              },
-              {
-                displayName: "Text (optional)",
-                name: "text",
-                type: "string",
-                typeOptions: {
-                  rows: 3,
-                },
-                default: "",
-                description:
-                  "Attachment body (Markdown and @mention supported)",
-              },
-              {
-                displayName: "Attachment Options",
-                name: "options",
-                type: "collection",
-                placeholder: "Add Option",
-                default: {},
-                options: [
-                  {
-                    displayName: "Author Icon",
-                    name: "author_icon",
-                    type: "string",
-                    default: "",
-                    description: "Author icon URL (16×16px)",
-                  },
-                  {
-                    displayName: "Author Link",
-                    name: "author_link",
-                    type: "string",
-                    default: "",
-                    description: "URL for the author name",
-                  },
-                  {
-                    displayName: "Author Name",
-                    name: "author_name",
-                    type: "string",
-                    default: "",
-                    description: "Author display name",
-                  },
-                  {
-                    displayName: "Footer",
-                    name: "footer",
-                    type: "string",
-                    default: "",
-                    description: "Footer text",
-                  },
-                  {
-                    displayName: "Footer Icon",
-                    name: "footer_icon",
-                    type: "string",
-                    default: "",
-                    description: "Footer icon URL",
-                  },
-                  {
-                    displayName: "Image URL",
-                    name: "image_url",
-                    type: "string",
-                    default: "",
-                    description:
-                      "Image displayed below the body (max 400×300px)",
-                  },
-                  {
-                    displayName: "Pretext",
-                    name: "pretext",
-                    type: "string",
-                    default: "",
-                    description:
-                      "Text displayed above the attachment (@mention supported)",
-                  },
-                  {
-                    displayName: "Thumb URL",
-                    name: "thumb_url",
-                    type: "string",
-                    default: "",
-                    description:
-                      "Thumbnail displayed on the right side (75×75px)",
-                  },
-                  {
-                    displayName: "Title",
-                    name: "title",
-                    type: "string",
-                    default: "",
-                    description: "Title text",
-                  },
-                  {
-                    displayName: "Title Link",
-                    name: "title_link",
-                    type: "string",
-                    default: "",
-                    description: "URL for the title",
-                  },
-                ],
-              },
-              {
-                displayName: "Fields",
-                name: "fields",
-                type: "fixedCollection",
-                typeOptions: {
-                  multipleValues: true,
-                },
-                default: {},
-                description:
-                  "Tabular information within the attachment. Click Choose… to add a field.",
-                options: [
-                  {
-                    name: "field",
-                    displayName: "Field",
-                    values: [
-                      {
-                        displayName: "Title",
-                        name: "title",
-                        type: "string",
-                        default: "",
-                        description: "Column title",
-                      },
-                      {
-                        displayName: "Value",
-                        name: "value",
-                        type: "string",
-                        default: "",
-                        description:
-                          "Column value (Markdown and @mention supported)",
-                      },
-                      {
-                        displayName: "Short",
-                        name: "short",
-                        type: "boolean",
-                        default: false,
-                        description:
-                          "Whether to render side-by-side with adjacent fields",
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
+        options: ATTACHMENT_GROUPS,
       },
       {
         displayName: "Advanced Options",
@@ -479,7 +534,32 @@ export class Mattermost implements INodeType {
             type: "boolean",
             default: false,
             description:
-              "Whether to also replace the message and attachments of the thread's root post with those of each reply, so that the root post shows the latest state. The first post of a thread is also added as a reply, to keep the full history. Files are only added to replies. Only used with Thread Group Key.",
+              "Whether to also replace the message and attachments of the thread's root post with those of each reply, so that the root post shows the latest state. The first post of a thread is also added as a reply, to keep the full history. Files are only added to replies. To show something else in the root post, add Root Post Message or Root Post Attachments. Only used with Thread Group Key.",
+          },
+          {
+            displayName: "Root Post Message",
+            name: "rootPostMessage",
+            type: "string",
+            typeOptions: {
+              rows: 4,
+            },
+            default: "",
+            displayOptions: { show: { updateRootPost: [true] } },
+            description:
+              "Message to show in the root post instead of the content of the reply (Markdown supported). If this or Root Post Attachments is set, the root post shows only these two. If both are empty, it shows the same as the reply.",
+          },
+          {
+            displayName: "Root Post Attachments",
+            name: "rootPostAttachments",
+            type: "fixedCollection",
+            typeOptions: {
+              multipleValues: true,
+            },
+            default: {},
+            displayOptions: { show: { updateRootPost: [true] } },
+            description:
+              "Attachments to show in the root post instead of the content of the reply. If this or Root Post Message is set, the root post shows only these two. If both are empty, it shows the same as the reply.",
+            options: ATTACHMENT_GROUPS,
           },
           {
             displayName: "Upload Files Sequentially",
@@ -570,28 +650,10 @@ export class Mattermost implements INodeType {
           .split(",")
           .map((s) => s.trim())
           .filter((s) => s.length > 0);
-        const attachmentsParam = this.getNodeParameter("attachments", i) as {
-          attachment?: Array<{
-            fallback: string;
-            color?: string;
-            text?: string;
-            options?: {
-              pretext?: string;
-              title?: string;
-              title_link?: string;
-              author_name?: string;
-              author_link?: string;
-              author_icon?: string;
-              image_url?: string;
-              thumb_url?: string;
-              footer?: string;
-              footer_icon?: string;
-            };
-            fields?: {
-              field?: Array<{ title: string; value: string; short: boolean }>;
-            };
-          }>;
-        };
+        const attachmentsParam = this.getNodeParameter(
+          "attachments",
+          i,
+        ) as AttachmentsParam;
 
         // Parse Advanced Options
         const advancedOptionsRaw = this.getNodeParameter(
@@ -810,38 +872,7 @@ export class Mattermost implements INodeType {
         }
 
         // Step 3: Build attachments
-        const attachmentItems = attachmentsParam.attachment ?? [];
-        const builtAttachments: Attachment[] = attachmentItems.map((att) => {
-          const result: Attachment = {
-            fallback: att.fallback,
-          };
-
-          if (att.color) result.color = att.color;
-          if (att.text) result.text = att.text;
-
-          const opts = att.options ?? {};
-          if (opts.pretext) result.pretext = opts.pretext;
-          if (opts.title) result.title = opts.title;
-          if (opts.title_link) result.title_link = opts.title_link;
-          if (opts.author_name) result.author_name = opts.author_name;
-          if (opts.author_link) result.author_link = opts.author_link;
-          if (opts.author_icon) result.author_icon = opts.author_icon;
-          if (opts.image_url) result.image_url = opts.image_url;
-          if (opts.thumb_url) result.thumb_url = opts.thumb_url;
-          if (opts.footer) result.footer = opts.footer;
-          if (opts.footer_icon) result.footer_icon = opts.footer_icon;
-
-          const fieldItems = att.fields?.field ?? [];
-          if (fieldItems.length > 0) {
-            result.fields = fieldItems.map((f) => ({
-              title: f.title,
-              value: f.value,
-              short: f.short,
-            }));
-          }
-
-          return result;
-        });
+        const builtAttachments = buildAttachments(attachmentsParam);
 
         // Step 3: Build post body
         // Destructure specially-handled keys from extraBodyFields
@@ -912,11 +943,36 @@ export class Mattermost implements INodeType {
             executionLink,
           );
 
-        // With only files, there is nothing that an update of the root could show
-        const hasContent =
+        // Content of the root post: its own if any is set, else that of the reply.
+        // Never a mix, so that a short root message does not get the attachments
+        // of the reply.
+        const rootMessage = String(advancedOptions.rootPostMessage ?? "");
+        const rootAttachments = buildAttachments(
+          advancedOptions.rootPostAttachments as AttachmentsParam | undefined,
+        );
+        const hasOwnRootContent =
+          rootMessage !== "" || rootAttachments.length > 0;
+        const rootContent: IDataObject = hasOwnRootContent
+          ? {
+              message: rootMessage,
+              props:
+                rootAttachments.length > 0
+                  ? { ...ebfPropsRest, attachments: rootAttachments }
+                  : ebfPropsRest,
+            }
+          : { message: postBody.message ?? "", props: postBody.props ?? {} };
+
+        const replyHasContent =
           Boolean(postBody.message) || allAttachments.length > 0;
+        // With only files, there is nothing that an update of the root could show,
+        // unless the root has its own content. A reply without anything is refused
+        // by Mattermost, and must not leave a new root behind.
         const mayUpdateRoot =
-          updateRootPost && Boolean(useThreadGroupKey) && hasContent;
+          updateRootPost &&
+          Boolean(useThreadGroupKey) &&
+          (replyHasContent ||
+            (hasOwnRootContent &&
+              (allFileIds.length > 0 || executionLink !== "")));
 
         // Step 4: Create post
         const createPost = async (
@@ -955,7 +1011,7 @@ export class Mattermost implements INodeType {
           repeatAsReply = mayUpdateRoot && !body.root_id;
           if (!repeatAsReply) return createPost(body);
           const { file_ids: _fileIds, ...rootBody } = body;
-          return createPost(rootBody, false);
+          return createPost({ ...rootBody, ...rootContent }, false);
         };
 
         // Report a failed post, with the IDs of the uploaded files for cleanup
@@ -1057,10 +1113,10 @@ export class Mattermost implements INodeType {
                 // Always linked, unlike replies: this replaces the whole message,
                 // including the link that an earlier item put there
                 message: executionLink
-                  ? linkedMessage(postBody)
-                  : (postBody.message ?? ""),
+                  ? linkedMessage(rootContent)
+                  : rootContent.message,
                 // Sent even if empty: Mattermost keeps the old attachments otherwise
-                props: postBody.props ?? {},
+                props: rootContent.props,
               },
               json: true,
               skipSslCertificateValidation: allowUnauthorizedCerts,

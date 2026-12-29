@@ -17,7 +17,7 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | Extra body fields | ❌ | ✅ Merge arbitrary JSON into the post body |
 | Channel list | ❌ | ✅ Choose the channel by name, or enter its ID |
 | Thread Group Key | ❌ | ✅ Auto-thread posts by logical key |
-| Root post update | ❌ | ✅ Show the latest state in the root post, with the history in the replies |
+| Root post update | ❌ | ✅ Show the latest state in the root post, with the history or details in the replies |
 | Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
 | AI Agent tool | ❌ | ✅ |
 
@@ -138,6 +138,8 @@ Expand **Advanced Options** to access:
 | Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
 | Channel for Test Run | When set, posts are sent to this channel instead of **Channel** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel. |
 | Update Root Post | When enabled, each reply also replaces the content of the thread's root post (see [Update root post](#update-root-post)). Requires Thread Group Key. |
+| Root Post Message | Message of the root post, if it should differ from the reply. Available when Update Root Post is on. |
+| Root Post Attachments | Attachments of the root post, if they should differ from the reply. Available when Update Root Post is on. |
 | Upload Files Sequentially | When enabled, files are uploaded one at a time in the listed order, preserving display order in Mattermost. Default is parallel upload (faster, order not guaranteed). |
 
 ### Execution link
@@ -162,10 +164,12 @@ Add **Execution Link** under Advanced Options to see which execution sent a post
 
 For a workflow that regularly posts to the same thread, enable **Update Root Post** under Advanced Options, together with **Thread Group Key**. Each run still adds a reply, and then replaces the message and attachments of the root post with those of the reply. The channel always shows the latest state, and the replies keep the full history: the run that starts a thread adds its content both as the root post and as the first reply.
 
-- Leave it off if the root post has its own content, such as a summary: the next reply would overwrite it.
-- Files are attached to the replies, not to the root post, unless the first post has only files. A reply with only files does not update the root post.
+To show something else in the root post, such as a short status while the replies have the details, turn on Update Root Post and then add **Root Post Message**, **Root Post Attachments** or both under Advanced Options. The root post then shows only what you set there: with just a Root Post Message, it has no attachments, even if the reply has some. If both are empty, it shows the same as the reply.
+
+- Leave Update Root Post off if the root post must not change after it was posted.
+- Files are attached to the replies, not to the root post, unless the first post has only files. A reply with only files does not update the root post. Neither exception applies if the root post has its own content.
 - With Execution Link, the root post always links to the execution that updated it last.
-- An @mention in the message notifies twice when a run starts a thread, once for the root post and once for the first reply. Later runs notify once, because updating the root post does not notify.
+- An @mention that is in both the root post and the reply notifies twice when a run starts a thread. Later runs notify only for the reply, because updating the root post does not notify.
 - The account of the access token needs the permission to edit its own posts. The server setting that limits how long posts can be edited (`PostEditTimeLimit`) must allow for the lifetime of a thread.
 - If the update fails, the node still succeeds, because the reply was posted. The reason is in `root_update_error`.
 
