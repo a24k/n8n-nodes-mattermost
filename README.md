@@ -248,9 +248,11 @@ After a press, the buttons are replaced by the result, such as "✅ **Approve** 
 
 ### Before you start
 
+This operation needs an n8n version with signed resume URLs. It was tested with n8n 3.7.6 and Mattermost 12.2.1.
+
 The **Mattermost server**, not the browser or app, calls n8n when a button is pressed. So the server must be able to reach n8n:
 
-- By default it uses the public URL of n8n ([`WEBHOOK_URL`](https://docs.n8n.io/hosting/configuration/environment-variables/endpoints/)).
+- By default it uses the public webhook URL of n8n (`N8N_WEBHOOK_URL`, or `WEBHOOK_URL` in older versions).
 - If the public URL is behind a login, such as Cloudflare Access, or cannot be reached from the server, set **Callback Base URL** under Options to an address that works from there, for example `http://n8n:5678`. It applies to this node only, because the credential belongs to n8n and has no such field.
 - If that address is internal, a Mattermost administrator must add its host name to **System Console → Environment → Developer → Allow untrusted internal connections to** ([`AllowedUntrustedInternalConnections`](https://docs.mattermost.com/configure/environment-configuration-settings.html)).
 
