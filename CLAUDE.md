@@ -13,7 +13,7 @@ Conversation with the user may be in any language.
 
 ## Project Overview
 
-`@a24k/n8n-nodes-mattermost` is an n8n community node that extends the official Mattermost node with support for file attachments and message attachments (rich posts).
+`@a24k/n8n-nodes-mattermost` is an n8n community node that extends the official Mattermost node with support for file attachments, message attachments (rich posts) and approval buttons.
 
 ## Docs Structure
 
@@ -51,7 +51,9 @@ bun test
 src/
   nodes/
     Mattermost/
-      Mattermost.node.ts      # Main node definition
+      Mattermost.node.ts      # Main node definition and the Post Message operation
+      sendAndWait.ts          # Send and Wait for Response operation
+      helpers.ts              # Shared by both operations
       Mattermost.node.json    # Node icon metadata
 dist/                         # Compiled output (generated, do not edit)
 docs/
@@ -108,6 +110,11 @@ Use Mattermost API v4 only.
 
 ### Channel Parameters
 `channelId` and `testChannelId` are `resourceLocator` fields that were strings before 0.7.0. Always read them with `toChannelId()`, and do not raise `typeVersion` for them: n8n drops a saved string when a node is switched to a new version.
+
+### Operations
+`operation` defaults to `post`; read it with that fallback, because nodes saved before 0.10.0 do not have it. Limit new Post Message parameters to `operation: ["post"]` with `displayOptions`: n8n copies all others into the human review node that it generates from `sendAndWait`.
+
+In `webhook()`, return `{ noWebhookResponse: true }` without `workflowData` to keep waiting. When the wait time is over, n8n passes the input through without running the node.
 
 ### File Upload Flow
 1. For each file item, read n8n binary data:

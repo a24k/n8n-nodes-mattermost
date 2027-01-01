@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/a24k/n8n-nodes-mattermost/actions/workflows/ci.yml/badge.svg)](https://github.com/a24k/n8n-nodes-mattermost/actions/workflows/ci.yml)
 
-An [n8n](https://n8n.io/) community node for [Mattermost](https://mattermost.com/) that extends the built-in Mattermost node with support for **file attachments** and **rich message attachments** (Slack-compatible).
+An [n8n](https://n8n.io/) community node for [Mattermost](https://mattermost.com/) that extends the built-in Mattermost node with support for **file attachments**, **rich message attachments** (Slack-compatible) and **approval buttons**.
 
 ## What's different from the built-in node
 
-The built-in Mattermost node already supports plain posts, thread replies, and rich message attachments. The one gap this node fills is **file upload**.
+The built-in Mattermost node already supports plain posts, thread replies, and rich message attachments. The main gaps this node fills are **file upload** and **waiting for an approval**.
 
 | Feature | Built-in `n8n-nodes-base` | This node |
 |---------|--------------------------|-----------|
@@ -20,6 +20,7 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | Root post update | ❌ | ✅ Show the latest state in the root post, with the history or details in the replies |
 | Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
 | Silent posts | ❌ | ✅ Post without notifications or unread badges |
+| Approval buttons | ❌ | ✅ Wait until someone approves or declines, also as human review for AI agents |
 | AI Agent tool | ✅ | ✅ |
 
 ## Installation
@@ -48,7 +49,7 @@ This node reuses the built-in **Mattermost API** credential type (`mattermostApi
 
 ## Operation: Post Message
 
-A single operation covers plain posts, file-attached posts, and rich attachment posts.
+The default operation. It covers plain posts, file-attached posts, and rich attachment posts.
 
 ### Parameters
 
@@ -234,6 +235,73 @@ If some files were uploaded but another upload or the post creation fails, the e
 With **On Error** set to **Continue (using error output)**, the IDs are part of the `error` text instead of a separate field, because n8n sends items with extra fields to the success output.
 
 > Mattermost does not provide a public API to delete orphaned files, so cleanup must be handled at the infrastructure level.
+
+## Operation: Send and Wait for Response
+
+Posts a message with buttons and pauses the workflow until someone presses one. Use it, for example, to have a person approve a deletion before it happens.
+
+```
+List old files → Mattermost @a24k (Send and Wait for Response) → If data.approved is true → Delete
+```
+
+After a press, the buttons are replaced by the result, such as "✅ **Approve** (@alice)", and the workflow continues.
+
+### Before you start
+
+This operation needs an n8n version with signed resume URLs. It was tested with n8n 3.7.6 and Mattermost 12.2.1.
+
+The **Mattermost server**, not the browser or app, calls n8n when a button is pressed. So the server must be able to reach n8n:
+
+- By default it uses the public webhook URL of n8n (`N8N_WEBHOOK_URL`, or `WEBHOOK_URL` in older versions).
+- If the public URL is behind a login, such as Cloudflare Access, or cannot be reached from the server, set **Callback Base URL** under Options to an address that works from there, for example `http://n8n:5678`. It applies to this node only, because the credential belongs to n8n and has no such field.
+- If that address is internal, a Mattermost administrator must add its host name to **System Console → Environment → Developer → Allow untrusted internal connections to** ([`AllowedUntrustedInternalConnections`](https://docs.mattermost.com/configure/environment-configuration-settings.html)).
+
+If Mattermost cannot reach n8n, the node keeps waiting. The web app shows "Action integration error", but the mobile app may show nothing. The reason is in the Mattermost server log at level `DEBUG`. Once the connection works, the same button can be pressed again.
+
+### Parameters
+
+| Parameter | Required | Description |
+|-----------|----------|-------------|
+| Channel | ✅ | Target channel (see [Channel](#channel)) |
+| Root Post ID | — | Parent post ID, to ask in a thread |
+| Message | ✅ | The message above the buttons. Markdown supported. |
+| Buttons | — | **Approve and Decline** (default) or **Approve Only** |
+| Approvers | — | Comma-separated usernames or user IDs of those who may respond. If empty, everyone in the channel may. If someone else presses a button, only they see a notice, and the node keeps waiting. |
+
+| Option | Description |
+|--------|-------------|
+| Approve Button Label, Decline Button Label | Text of the buttons |
+| Callback Base URL | Scheme, host and port at which the Mattermost server reaches n8n. Empty means the public URL of n8n. |
+| Channel for Test Run | As in [Advanced Options](#advanced-options) |
+| Execution Link | As in [Execution link](#execution-link) |
+| Limit Wait Time | How long to wait. Without this option, the node waits without a limit. |
+
+The node sends one message per run, whatever the number of input items. Expressions use the first item.
+
+### Output
+
+```json
+{
+  "data": {
+    "approved": true,
+    "respondedAt": "2027-01-01T09:00:00.000Z",
+    "responder": { "id": "uid123", "username": "alice" },
+    "post_id": "abc123",
+    "channel_id": "xyz456"
+  }
+}
+```
+
+**When the wait time is over**, the workflow continues with the *input* of the node, and there is no `data.approved`. So run the next step only if `data.approved` is `true`, rather than if it is not `false`. The buttons stay in the post, but pressing them then only shows an error. A short limit can take effect up to about a minute late.
+
+### Human review for AI agents
+
+n8n also offers this operation as a human review step for the tools of an AI Agent. The tool runs only after approval. A decline, or the end of the wait time, rejects the call. Use this review step rather than adding the node as a normal tool.
+
+### Security
+
+- The button URLs are signed by n8n and are not shown to users. The Mattermost server log contains them, so whoever can read that log can respond in the name of someone else.
+- Usernames can change. Use user IDs in **Approvers** if that matters.
 
 ## License
 

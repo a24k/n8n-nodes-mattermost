@@ -19,7 +19,7 @@ It is updated incrementally as draft stories are completed and merged.
 
 ## Operation: Post Message
 
-A single **Post Message** operation covers all cases: plain posts, file-attached posts, and rich attachment posts.
+The default operation (`operation: post`). It covers plain posts, file-attached posts, and rich attachment posts.
 
 ### Parameters
 
@@ -169,7 +169,54 @@ Other keys inside `extraBodyFields.props` are deep-merged; keys unique to JSON a
 
 ---
 
-## Output Schema
+## Operation: Send and Wait for Response
+
+Posts one message with buttons, puts the execution to wait, and continues it when a button is pressed (`operation: sendAndWait`). `operation` defaults to `post`, and `execute` reads it with that fallback, because nodes saved before 0.10.0 do not have it. `typeVersion` stays 1.
+
+### Parameters
+
+| Parameter | Name | Type | Default | Description |
+|-----------|------|------|---------|-------------|
+| Channel | `channelId` | `resourceLocator` | — | Shared with Post Message. Required. |
+| Root Post ID | `rootId` | `string` | `""` | Shared with Post Message |
+| Message | `message` | `string` | — | Required |
+| Buttons | `approvalType` | `options` | `double` | `double`: approve and decline. `single`: approve only. |
+| Approvers | `approvers` | `string` | `""` | Comma-separated usernames or user IDs; case and a leading `@` are ignored. Empty: everyone in the channel. A value without any name is an error, so that a failed expression does not open the buttons to everyone. |
+| Approve / Decline Button Label | `options.approveLabel`, `options.declineLabel` | `string` | `Approve`, `Decline` | Text of the buttons |
+| Callback Base URL | `options.callbackBaseUrl` | `string` | `""` | Replaces scheme, host and port of the button URLs. Empty: the public URL of n8n. A path is an error. |
+| Channel for Test Run | `options.testChannelId` | `resourceLocator` | empty | As in Post Message |
+| Execution Link | `options.executionLink` | `options` | `end` | As in Post Message |
+| Limit Wait Time | `options.limitWaitTime` | `fixedCollection` | 1 hour | Amount and unit (minutes, hours, days). Without the option, there is no limit. |
+
+Callback Base URL is a node option, because the `mattermostApi` credential is defined by n8n and cannot get another field.
+
+### Rules
+
+- One message is sent whatever the number of input items; expressions use the first item. All parameters are checked before the message is posted.
+- The button URLs are signed resume URLs of n8n (`getSignedResumeUrl`). The signature covers the path and query, which hold the decision and the approvers, but not the host. n8n rejects a changed URL with 401.
+- Only `POST` is accepted, so that opening a URL or a link preview never counts as a response. A request without `user_id` gets 400 and the node keeps waiting.
+- If someone who is not an approver presses a button, only they see a notice, and the node keeps waiting.
+- The response to an accepted press replaces the post: the buttons are removed, and `✅ **<label>** (@<username>)` or `❌ …` is added below the message. The original message comes back from Mattermost in the `context` of the button.
+- When the wait time is over, n8n continues with the input of the node, without running the node. The buttons therefore stay in the post; pressing them shows an error.
+- n8n generates a human review node for AI agents from this operation (`mattermostHitlTool`). Parameters of Post Message are limited to `operation: post`, or they would appear there too.
+
+### Output
+
+```json
+{
+  "data": {
+    "approved": true,
+    "respondedAt": "2027-01-01T09:00:00.000Z",
+    "responder": { "id": "...", "username": "..." },
+    "post_id": "...",
+    "channel_id": "..."
+  }
+}
+```
+
+---
+
+## Output Schema: Post Message
 
 ### Success (Thread Group Key not used)
 
@@ -264,6 +311,7 @@ This output also applies when only some of the files could be uploaded, in both 
 | List team names | `GET /api/v4/users/me/teams` |
 | File upload | `POST /api/v4/files?channel_id=<id>` |
 | Create post | `POST /api/v4/posts` (`?silent=true` with Silent Post) |
+| Post with buttons (Send and Wait) | `POST /api/v4/posts` with `props.attachments[0].actions` |
 | Edit root post | `PUT /api/v4/posts/{post_id}/patch` |
 | Look up thread mapping | `GET /api/v4/users/me/preferences/n8n_nodes_mattermost_threadmap/name/{name}` |
 | Resolve bot user ID | `GET /api/v4/users/me` |
@@ -298,4 +346,5 @@ File upload uses `multipart/form-data` with field name **`files`** (plural). `ch
 - Additional Fields escape hatch (arbitrary key/value props)
 - Message delete, and editing posts other than the root post of a Thread Group Key thread
 - Reaction add
+- Send and Wait: free-text or form responses, files, attachments, and Thread Group Key
 - Channel management operations
