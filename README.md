@@ -15,11 +15,12 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | Rich attachments (props) | ✅ | ✅ |
 | File attachments | ❌ | ✅ Up to 10 files (parallel or sequential) |
 | Extra body fields | ❌ | ✅ Merge arbitrary JSON into the post body |
-| Channel list | ❌ | ✅ Choose the channel by name, or enter its ID |
+| Channel list | ⚠️ Fails for bot accounts ([n8n#14851](https://github.com/n8n-io/n8n/issues/14851)) | ✅ Choose the channel by name, or enter its ID |
 | Thread Group Key | ❌ | ✅ Auto-thread posts by logical key |
 | Root post update | ❌ | ✅ Show the latest state in the root post, with the history or details in the replies |
 | Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
-| AI Agent tool | ❌ | ✅ |
+| Silent posts | ❌ | ✅ Post without notifications or unread badges |
+| AI Agent tool | ✅ | ✅ |
 
 ## Installation
 
@@ -134,7 +135,8 @@ Expand **Advanced Options** to access:
 | Option | Description |
 |--------|-------------|
 | Execution Link | Adds a line that links to the n8n execution (see [Execution link](#execution-link)). |
-| Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
+| Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `metadata.priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
+| Silent Post | Posts without notifications or unread badges (see [Silent post](#silent-post)). |
 | Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
 | Channel for Test Run | When set, posts are sent to this channel instead of **Channel** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel. |
 | Update Root Post | When enabled, each reply also replaces the content of the thread's root post (see [Update root post](#update-root-post)). Requires Thread Group Key. |
@@ -159,6 +161,15 @@ Add **Execution Link** under Advanced Options to see which execution sent a post
 - When several items go to the same thread, only the first one gets the line. A later execution that replies to the thread adds its own.
 - The URL is the public URL of your n8n instance. If it is wrong, set [`N8N_EDITOR_BASE_URL`](https://docs.n8n.io/hosting/configuration/environment-variables/deployment/) (on n8n 1.x, `WEBHOOK_URL`).
 - The link opens only if n8n saves the execution (see the workflow settings).
+
+### Silent post
+
+Turn on **Silent Post** under Advanced Options for posts that are only a record, such as regular snapshots or logs. The post is visible in the channel, but Mattermost sends no notification, shows no unread badge and draws no "New Messages" line. This also applies to @mentions in the post.
+
+- It requires Mattermost 11.10 or later. Older servers ignore the option and notify as usual.
+- The access token must belong to a bot account. With a personal access token, Mattermost refuses the post (HTTP 403).
+- It cannot be combined with persistent notifications (`metadata.priority` in Extra Body Fields). Mattermost refuses such a post.
+- With Update Root Post, a new root post and its first reply are both silent.
 
 ### Update root post
 

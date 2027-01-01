@@ -2572,6 +2572,74 @@ describe("Mattermost execute — Update Root Post", () => {
   });
 });
 
+describe("Mattermost execute — Silent Post", () => {
+  const run = async (
+    advancedOptions: Record<string, unknown>,
+    savedRoot?: string,
+  ) => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    let posts = 0;
+    const mock = createMockExecuteFunctions({
+      getNodeParameter: (name) => {
+        if (name === "channelId") return "chan-1";
+        if (name === "message") return "Hello";
+        if (name === "advancedOptions") return advancedOptions;
+        return "";
+      },
+      httpRequest: async (opts: unknown) => {
+        const call = opts as (typeof calls)[number];
+        calls.push(call);
+        if (call.url.includes("/name/")) {
+          if (savedRoot) return { value: savedRoot };
+          throw Object.assign(new Error("not found"), { httpCode: "404" });
+        }
+        if (call.url.endsWith("/users/me")) return { id: "bot-1" };
+        posts++;
+        return { id: `post-${posts}`, channel_id: "chan-1", message: "Hello" };
+      },
+    });
+    await new Mattermost().execute.call(mock);
+    return calls;
+  };
+  const postUrls = (calls: Awaited<ReturnType<typeof run>>) =>
+    calls.filter((c) => c.method === "POST").map((c) => c.url);
+  const POSTS_URL = "https://mattermost.example.com/api/v4/posts";
+
+  it("adds silent=true to the request when enabled", async () => {
+    const calls = await run({ silentPost: true });
+    expect(postUrls(calls)).toEqual([`${POSTS_URL}?silent=true`]);
+    expect(calls[0].body).toEqual({ channel_id: "chan-1", message: "Hello" });
+  });
+
+  it("leaves the request unchanged when disabled or not set", async () => {
+    expect(postUrls(await run({ silentPost: false }))).toEqual([POSTS_URL]);
+    expect(postUrls(await run({}))).toEqual([POSTS_URL]);
+  });
+
+  it("makes both a new root post and its first reply silent", async () => {
+    const calls = await run({
+      silentPost: true,
+      threadGroupKey: "k",
+      updateRootPost: true,
+    });
+    expect(postUrls(calls)).toEqual([
+      `${POSTS_URL}?silent=true`,
+      `${POSTS_URL}?silent=true`,
+    ]);
+  });
+
+  it("does not change the request that edits the root post", async () => {
+    const calls = await run(
+      { silentPost: true, threadGroupKey: "k", updateRootPost: true },
+      "root-1",
+    );
+    expect(postUrls(calls)).toEqual([`${POSTS_URL}?silent=true`]);
+    expect(calls.find((c) => c.method === "PUT")?.url).toBe(
+      `${POSTS_URL}/root-1/patch`,
+    );
+  });
+});
+
 describe("Mattermost execute — channel parameter formats", () => {
   // Returns the channel that the message is posted to
   async function postedChannel(
