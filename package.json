@@ -1,7 +1,7 @@
 {
   "name": "@a24k/n8n-nodes-mattermost",
-  "version": "0.9.0",
-  "description": "n8n community node for Mattermost with file attachment and rich post support",
+  "version": "0.10.0",
+  "description": "n8n community node for Mattermost with file attachment, rich post and approval button support",
   "keywords": [
     "n8n-community-node-package"
   ],

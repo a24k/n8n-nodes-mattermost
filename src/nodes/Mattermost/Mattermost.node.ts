@@ -5,14 +5,28 @@ import {
   type ILoadOptionsFunctions,
   type INodeExecutionData,
   type INodeListSearchResult,
-  type INodeProperties,
   type INodePropertyCollection,
   type INodeType,
   type INodeTypeDescription,
+  type IWebhookFunctions,
+  type IWebhookResponseData,
   NodeApiError,
   NodeConnectionTypes,
   NodeOperationError,
+  SEND_AND_WAIT_OPERATION,
 } from "n8n-workflow";
+import {
+  CHANNEL_MODES,
+  executionLinkLine,
+  toChannelId,
+  withExecutionLink,
+} from "./helpers";
+import {
+  handleButtonPress,
+  SEND_AND_WAIT_PROPERTIES,
+  sendAndWait,
+  sendAndWaitWebhooks,
+} from "./sendAndWait";
 
 interface AttachmentField {
   title: string;
@@ -157,61 +171,6 @@ function describeError(error: unknown): string {
     "Unknown error";
   const id = mattermostErrorId(error);
   return id ? `${reason} (${id})` : reason;
-}
-
-/** Builds the line that links to the current execution: workflow name and mode. */
-function executionLinkLine(ctx: IExecuteFunctions): string {
-  const { id, name } = ctx.getWorkflow();
-  const label = (name || "n8n workflow").replace(/[\\[\]]/g, "\\$&");
-  const baseUrl = ctx.getInstanceBaseUrl().replace(/\/$/, "");
-  // Same wording as $execution.mode in expressions
-  const mode = ctx.getMode() === "manual" ? "test" : "production";
-  return `[${label}](${baseUrl}/workflow/${id}/executions/${ctx.getExecutionId()}) \`${mode}\``;
-}
-
-/** Inserts the execution link line into a message at the given position. */
-function withExecutionLink(
-  message: string,
-  link: string,
-  position: string,
-): string {
-  if (!message) return link;
-  if (position === "afterFirstLine") {
-    const [firstLine, ...rest] = message.split("\n");
-    return [firstLine, link, ...rest].join("\n");
-  }
-  // The blank line keeps the link out of a list or quote that ends the message
-  return `${message}\n\n${link}`;
-}
-
-const CHANNEL_MODES: INodeProperties["modes"] = [
-  {
-    displayName: "From List",
-    name: "list",
-    type: "list",
-    typeOptions: {
-      searchListMethod: "searchChannels",
-      searchable: true,
-    },
-  },
-  {
-    displayName: "By ID",
-    name: "id",
-    type: "string",
-    placeholder: "e.g. 4xp9fdt77pncbef59f4k1qe83o",
-  },
-];
-
-/**
- * Reads a channel parameter. Workflows saved before the channel list existed have
- * a plain ID here instead of a resource locator, and so do some expressions.
- */
-function toChannelId(param: unknown): string {
-  const value =
-    typeof param === "object" && param !== null
-      ? (param as { value?: unknown }).value
-      : param;
-  return typeof value === "string" ? value : "";
 }
 
 const ATTACHMENT_GROUPS: INodePropertyCollection[] = [
@@ -412,7 +371,7 @@ export class Mattermost implements INodeType {
     icon: "file:mattermost.svg",
     group: ["output"],
     version: 1,
-    subtitle: "Post Message",
+    subtitle: `={{ $parameter["operation"] === "${SEND_AND_WAIT_OPERATION}" ? "Send and Wait for Response" : "Post Message" }}`,
     description:
       "Post messages to Mattermost with file and rich attachment support",
     defaults: {
@@ -421,6 +380,9 @@ export class Mattermost implements INodeType {
     inputs: [NodeConnectionTypes.Main],
     outputs: [NodeConnectionTypes.Main],
     usableAsTool: true,
+    webhooks: sendAndWaitWebhooks,
+    waitingNodeTooltip:
+      "Execution will continue after someone presses a button in Mattermost",
     credentials: [
       {
         name: "mattermostApi",
@@ -428,6 +390,29 @@ export class Mattermost implements INodeType {
       },
     ],
     properties: [
+      {
+        displayName: "Operation",
+        name: "operation",
+        type: "options",
+        noDataExpression: true,
+        options: [
+          {
+            name: "Post Message",
+            value: "post",
+            action: "Post a message",
+            description: "Post a message, with files and attachments if needed",
+          },
+          {
+            name: "Send and Wait for Response",
+            value: SEND_AND_WAIT_OPERATION,
+            action: "Send a message and wait for a response",
+            description:
+              "Post a message with buttons and wait until someone presses one",
+          },
+        ],
+        // Nodes saved before 0.10.0 have no operation
+        default: "post",
+      },
       {
         displayName: "Channel",
         name: "channelId",
@@ -441,6 +426,7 @@ export class Mattermost implements INodeType {
       {
         displayName: "Message (optional)",
         name: "message",
+        displayOptions: { show: { operation: ["post"] } },
         type: "string",
         typeOptions: {
           rows: 4,
@@ -458,6 +444,7 @@ export class Mattermost implements INodeType {
       {
         displayName: "Files (optional)",
         name: "files",
+        displayOptions: { show: { operation: ["post"] } },
         type: "string",
         default: "",
         placeholder: "data, attachment, image",
@@ -467,6 +454,7 @@ export class Mattermost implements INodeType {
       {
         displayName: "Attachments",
         name: "attachments",
+        displayOptions: { show: { operation: ["post"] } },
         type: "fixedCollection",
         typeOptions: {
           multipleValues: true,
@@ -479,6 +467,7 @@ export class Mattermost implements INodeType {
       {
         displayName: "Advanced Options",
         name: "advancedOptions",
+        displayOptions: { show: { operation: ["post"] } },
         type: "collection",
         placeholder: "Add Option",
         default: {},
@@ -579,6 +568,7 @@ export class Mattermost implements INodeType {
           },
         ],
       },
+      ...SEND_AND_WAIT_PROPERTIES,
     ],
   };
 
@@ -636,7 +626,17 @@ export class Mattermost implements INodeType {
     },
   };
 
+  webhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
+    return handleButtonPress(this);
+  }
+
   async execute(this: IExecuteFunctions): Promise<INodeExecutionData[][]> {
+    if (
+      this.getNodeParameter("operation", 0, "post") === SEND_AND_WAIT_OPERATION
+    ) {
+      return sendAndWait(this);
+    }
+
     const items = this.getInputData();
     const returnData: INodeExecutionData[] = [];
 
