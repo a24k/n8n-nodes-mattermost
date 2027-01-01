@@ -15,11 +15,11 @@ The built-in Mattermost node already supports plain posts, thread replies, and r
 | Rich attachments (props) | ✅ | ✅ |
 | File attachments | ❌ | ✅ Up to 10 files (parallel or sequential) |
 | Extra body fields | ❌ | ✅ Merge arbitrary JSON into the post body |
-| Channel list | ❌ | ✅ Choose the channel by name, or enter its ID |
+| Channel list | ⚠️ Fails for bot accounts ([n8n#14851](https://github.com/n8n-io/n8n/issues/14851)) | ✅ Choose the channel by name, or enter its ID |
 | Thread Group Key | ❌ | ✅ Auto-thread posts by logical key |
 | Root post update | ❌ | ✅ Show the latest state in the root post, with the history or details in the replies |
 | Execution link | ❌ | ✅ Link each post to the n8n execution that sent it |
-| AI Agent tool | ❌ | ✅ |
+| AI Agent tool | ✅ | ✅ |
 
 ## Installation
 
@@ -134,7 +134,7 @@ Expand **Advanced Options** to access:
 | Option | Description |
 |--------|-------------|
 | Execution Link | Adds a line that links to the n8n execution (see [Execution link](#execution-link)). |
-| Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
+| Extra Body Fields | A JSON object merged into the Mattermost post body. Use this to set API fields not exposed in the UI (e.g. `metadata.priority`, custom `props` keys). UI fields win on conflict for `channel_id`, `message`, and `root_id`. Arrays (`file_ids`, `props.attachments`) are concatenated (JSON entries first). Must be a valid JSON object. |
 | Thread Group Key | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread — no separate lookup node required. Ignored if Root Post ID is also set. |
 | Channel for Test Run | When set, posts are sent to this channel instead of **Channel** during test runs (manual executions from the editor — equivalent to `$execution.mode === "test"`). Useful for routing test runs to a sandbox channel without modifying the main Channel. |
 | Update Root Post | When enabled, each reply also replaces the content of the thread's root post (see [Update root post](#update-root-post)). Requires Thread Group Key. |

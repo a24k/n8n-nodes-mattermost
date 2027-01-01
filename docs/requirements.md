@@ -100,7 +100,7 @@ Added after `Attachments`.
 | Option | Name | Type | Default | Description |
 |--------|------|------|---------|-------------|
 | Execution Link | `executionLink` | `options` | `end` | Adds a line that links to the n8n execution. `end`: at the end of the message; `afterFirstLine`: below its first line. No line is added unless the option is added. |
-| Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `priority`, custom `props` keys). |
+| Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `metadata.priority`, custom `props` keys). |
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel for Test Run | `testChannelId` | `resourceLocator` | empty | When set, posts are sent to this channel instead of Channel during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel. Corresponds to `$execution.mode === "test"` in n8n expressions. |
 | Update Root Post | `updateRootPost` | `boolean` | `false` | In a Thread Group Key thread, keeps the latest content in the root post and all of the history in the replies. |
