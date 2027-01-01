@@ -101,6 +101,7 @@ Added after `Attachments`.
 |--------|------|------|---------|-------------|
 | Execution Link | `executionLink` | `options` | `end` | Adds a line that links to the n8n execution. `end`: at the end of the message; `afterFirstLine`: below its first line. No line is added unless the option is added. |
 | Extra Body Fields | `extraBodyFields` | `json` | `{}` | JSON object merged into the Mattermost post body. Use to set API fields not exposed in the UI (e.g. `metadata.priority`, custom `props` keys). |
+| Silent Post | `silentPost` | `boolean` | `false` | Posts without notifications, unread badges or the "New Messages" line. |
 | Thread Group Key | `threadGroupKey` | `string` | `""` | Logical identifier for a thread group. Posts with the same Thread Group Key and Channel are automatically linked as a Mattermost thread. Ignored if Root Post ID is also set. |
 | Channel for Test Run | `testChannelId` | `resourceLocator` | empty | When set, posts are sent to this channel instead of Channel during test runs (manual executions from the editor). Useful for routing test runs to a sandbox channel without modifying the main Channel. Corresponds to `$execution.mode === "test"` in n8n expressions. |
 | Update Root Post | `updateRootPost` | `boolean` | `false` | In a Thread Group Key thread, keeps the latest content in the root post and all of the history in the replies. |
@@ -115,6 +116,12 @@ Added after `Attachments`.
 - The line is added to the final message, after the Extra Body Fields merge. If the message is empty, the line becomes the message.
 - `end` puts a blank line before it, so that it does not become part of a list or quote that ends the message.
 - Within one run of the node, only the first post to each thread gets the line. A root post and its replies count as one thread. Posts outside a thread each get it.
+
+**Silent Post rules:**
+
+- Sent as the query parameter `silent=true` of the create-post request, not as a body field: Mattermost removes `silent_notification` from the `props` of a request. Without the option, the request is unchanged.
+- Applies to every post that the item creates, including a new root post and its first reply. Editing the root post never notifies, so the edit request is unchanged.
+- Requires Mattermost 11.10 or later and the token of a bot account. Older servers ignore the parameter. For other accounts Mattermost returns 403, and the item fails like any other rejected post.
 
 **Update Root Post rules:**
 
@@ -256,7 +263,7 @@ This output also applies when only some of the files could be uploaded, in both 
 | List joined channels | `GET /api/v4/users/me/channels` (Mattermost 6.1 or later) |
 | List team names | `GET /api/v4/users/me/teams` |
 | File upload | `POST /api/v4/files?channel_id=<id>` |
-| Create post | `POST /api/v4/posts` |
+| Create post | `POST /api/v4/posts` (`?silent=true` with Silent Post) |
 | Edit root post | `PUT /api/v4/posts/{post_id}/patch` |
 | Look up thread mapping | `GET /api/v4/users/me/preferences/n8n_nodes_mattermost_threadmap/name/{name}` |
 | Resolve bot user ID | `GET /api/v4/users/me` |

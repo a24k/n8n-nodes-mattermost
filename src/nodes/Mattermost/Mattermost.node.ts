@@ -512,6 +512,14 @@ export class Mattermost implements INodeType {
               "JSON object merged into the Mattermost post body. Use this to set API fields not available in the UI (e.g. metadata.priority, custom props keys).",
           },
           {
+            displayName: "Silent Post",
+            name: "silentPost",
+            type: "boolean",
+            default: false,
+            description:
+              "Whether to post without notifications, unread badges or the New Messages line, also for @mentions. Requires the access token of a bot account and Mattermost 11.10 or later; older servers ignore it and notify as usual.",
+          },
+          {
             displayName: "Thread Group Key",
             name: "threadGroupKey",
             type: "string",
@@ -680,6 +688,8 @@ export class Mattermost implements INodeType {
         const threadGroupKey = (advancedOptions.threadGroupKey as string) ?? "";
 
         const executionLink = (advancedOptions.executionLink as string) ?? "";
+
+        const silentPost = (advancedOptions.silentPost as boolean) ?? false;
 
         const updateRootPost =
           (advancedOptions.updateRootPost as boolean) ?? false;
@@ -985,7 +995,8 @@ export class Mattermost implements INodeType {
             !(rootPostId && linkedThreads.has(rootPostId));
           const response = (await this.helpers.httpRequest({
             method: "POST",
-            url: `${baseUrl}/api/v4/posts`,
+            // A query parameter: Mattermost drops the matching key from props
+            url: `${baseUrl}/api/v4/posts${silentPost ? "?silent=true" : ""}`,
             headers: {
               Authorization: `Bearer ${accessToken}`,
               "Content-Type": "application/json",
